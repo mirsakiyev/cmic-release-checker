@@ -10,6 +10,7 @@ The installer my $hotfix assignment is synchronized with the hotfix folder name.
 The five supported Perl/undeploy script filenames in sql are also synchronized.
 The documentation DOCX filename is synchronized, and zero-byte files are reported.
 Exit codes: 0 completed/no findings; 1 completed/findings; 2 incomplete or failed.
+Created by Aslan Mirsakiyev
 #>
 [CmdletBinding()]
 param(
@@ -331,13 +332,28 @@ function Get-InstallerHotfixAssignment([string]$Text) {
     return $active[0]
 }
 
-function Complete-InstallerReplacement([string]$Temporary, [string]$Destination, [string]$Backup) {
-    [IO.File]::Replace($Temporary, $Destination, $Backup)
+function Test-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+    if ($Stream.Length -ne $Bytes.Length) { return $false }
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+        $Stream.Position = 0
+        return ([BitConverter]::ToString($hasher.ComputeHash($Bytes)) -eq
+            [BitConverter]::ToString($hasher.ComputeHash($Stream)))
+    } finally { $hasher.Dispose() }
 }
 
-function Update-HotfixInstaller($Audit) {
+function Write-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+    $Stream.Position = 0
+    $Stream.Write($Bytes, 0, $Bytes.Length)
+    $Stream.SetLength($Bytes.Length)
+    $Stream.Flush($true)
+}
+
+function Update-HotfixInstallerAttempt($Audit) {
     $path = Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'
-    $temporary = ''; $backup = ''; $replaceStarted = $false; $replaceSucceeded = $false
+    $stream = $null; $recovery = $null; $backup = ''; $backupCreated = $false
+    $writeStarted = $false; $keepBackup = $false
+    $Audit.InstallerNote = ''; $Audit.InstallerCanRetry = $true
     try {
         Assert-NoPathLinks $path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $Audit.InstallerStatus = 'Missing'; return }
@@ -369,56 +385,91 @@ function Update-HotfixInstaller($Audit) {
         $item = Get-Item -LiteralPath $path -Force
         $linkType = $item.PSObject.Properties['LinkType']
         if ($null -ne $linkType -and $linkType.Value -eq 'HardLink') { throw 'Installer has multiple hardlinks; refusing to modify another file through an alias.' }
-        # Prepare and flush a complete sibling first. Replacement never truncates
-        # the live installer and does not fall back to an in-place write.
-        $temporary = Join-Path ([IO.Path]::GetDirectoryName($path)) ('.hotfix-checker-' + [guid]::NewGuid().ToString('N') + '.tmp')
-        $backup = [IO.Path]::ChangeExtension($temporary, '.bak')
-        $stream = $null; $staging = $null; $created = $false
-        try {
-            Assert-NoPathLinks $temporary
-            $staging = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            $created = $true
-            $staging.Write($replacement, 0, $replacement.Length)
-            $staging.Flush($true)
-            $staging.Dispose(); $staging = $null
-            Assert-NoPathLinks $path
-            # Deny other writers while checking the snapshot; delete sharing is
-            # required by Windows to replace the file through this open handle.
-            $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Delete)
-            if ($stream.Length -ne $bytes.Length) { throw 'Installer changed while preparing the update.' }
-            $hasher = [Security.Cryptography.SHA256]::Create()
-            try {
-                $originalHash = [BitConverter]::ToString($hasher.ComputeHash($bytes))
-                $currentHash = [BitConverter]::ToString($hasher.ComputeHash($stream))
-                if ($originalHash -ne $currentHash) { throw 'Installer changed while preparing the update.' }
-            } finally { $hasher.Dispose() }
-            Assert-NoPathLinks $temporary
-            Assert-NoPathLinks $backup
-            if (Test-Path -LiteralPath $backup) { throw 'Recovery backup destination already exists.' }
-            $replaceStarted = $true
-            Complete-InstallerReplacement $temporary $path $backup
-            $created = $false; $replaceSucceeded = $true
-        } finally {
-            if ($stream) { $stream.Dispose() }
-            if ($staging) { $staging.Dispose() }
-            if ($created -and -not $replaceStarted) {
-                Assert-NoPathLinks $temporary
-                [IO.File]::Delete($temporary)
-            }
+        # Open the existing file without truncation and deny all other handles.
+        # Writing through this handle avoids ReplaceFile's delete/ACL-merge
+        # permissions on network shares and creates no siblings in the hotfix.
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        Assert-NoPathLinks $path
+        if (-not (Test-InstallerBytes $stream $bytes)) { throw 'Installer changed while preparing the update.' }
+        $recoveryRoot = Get-NormalPath $Audit.InstallerRecoveryDirectory
+        Assert-ReportLocation $recoveryRoot
+        if (Test-LocationInRoot $recoveryRoot $Audit.Root) { throw 'Installer recovery directory must be outside the hotfix.' }
+        if (-not (Test-Path -LiteralPath $recoveryRoot -PathType Container)) {
+            [void](New-Item -ItemType Directory -Path $recoveryRoot -Force)
         }
-        # ReplaceFile can fail after moving the original. Never delete either
-        # recovery file on that path. A successful replacement permits cleanup.
-        Assert-NoPathLinks $backup
-        [IO.File]::Delete($backup)
+        Assert-ReportLocation $recoveryRoot
+        $backup = Join-Path $recoveryRoot ('installer-original-' + [guid]::NewGuid().ToString('N') + '.bak')
+        Assert-ReportLocation $backup
+        $recovery = [IO.File]::Open($backup, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $backupCreated = $true
+        $recovery.Write($bytes, 0, $bytes.Length)
+        $recovery.Flush($true)
+        if (-not (Test-InstallerBytes $recovery $bytes)) { throw 'The installer recovery copy could not be verified; no update was attempted.' }
+        $recovery.Dispose(); $recovery = $null
+        $originalTime = $item.LastWriteTimeUtc
+        try {
+            $writeStarted = $true; $keepBackup = $true
+            Write-InstallerBytes $stream $replacement
+            if (-not (Test-InstallerBytes $stream $replacement)) { throw 'Installer update verification failed.' }
+            $keepBackup = $false
+        } catch {
+            $writeFailure = $_.Exception.Message
+            try {
+                Write-InstallerBytes $stream $bytes
+                if (-not (Test-InstallerBytes $stream $bytes)) { throw 'Restored installer verification failed.' }
+                $keepBackup = $false
+            } catch {
+                $Audit.InstallerCanRetry = $false
+                throw ($writeFailure + ' Original restoration also failed: ' + $_.Exception.Message +
+                    ' Restore the original from the recovery copy outside the hotfix before retrying: ' + $backup)
+            }
+            # Close the exclusive handle before restoring the timestamp.
+            $stream.Dispose(); $stream = $null
+            [IO.File]::SetLastWriteTimeUtc($path, $originalTime)
+            throw ($writeFailure + ' The original installer was restored and verified.')
+        }
         $Audit.InstallerStatus = 'Updated'
         $Audit.InstallerNote = 'Installer updated: v12hotfixinstall\v12hotfixinstall.pl now uses hotfix "' + (Get-HotfixName $Audit.Root) + '".'
     } catch {
         $Audit.InstallerStatus = 'Failed'
         $Audit.InstallerNote = 'Installer update failed: ' + $_.Exception.Message
-        if ($replaceStarted -and -not $replaceSucceeded) {
-            $Audit.InstallerNote += ' Recovery files were preserved if created. Original backup: ' + $backup + '; prepared replacement: ' + $temporary + '. Review them before retrying.'
-        } elseif ($replaceSucceeded) { $Audit.InstallerNote += ' The installer was replaced; recovery backup cleanup failed: ' + $backup }
-        Add-Issue $Audit $Audit.InstallerNote $path
+        if (-not $writeStarted) {
+            $Audit.InstallerNote += ' No installer bytes were written. Check that the file is writable and close any editor, installer, or other process holding it open.'
+        }
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        if ($recovery) { $recovery.Dispose() }
+        if ($backupCreated -and -not $keepBackup) {
+            try {
+                Assert-ReportLocation $backup
+                [IO.File]::Delete($backup)
+            } catch {
+                $Audit.InstallerStatus = 'Failed'; $Audit.InstallerCanRetry = $false
+                $Audit.InstallerNote += ' Recovery copy cleanup failed outside the hotfix: ' + $backup + '. ' + $_.Exception.Message
+            }
+        }
+    }
+}
+
+function Update-HotfixInstaller($Audit) {
+    do {
+        Update-HotfixInstallerAttempt $Audit
+        if ($Audit.InstallerStatus -ne 'Failed' -or -not $Audit.PromptInstallerRetry -or -not $Audit.InstallerCanRetry) { break }
+        Write-Console $Audit.InstallerNote
+        Write-Console ('Installer: ' + (Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'))
+        while ($true) {
+            Write-Console 'Retry only the installer update step? (Y/N)'
+            $answer = Read-Host 'Y/N'
+            # Redirected/closed input must not cause an endless prompt loop.
+            if ($null -eq $answer) { $answer = 'N' }
+            $answer = $answer.Trim()
+            if ($answer -imatch '^(Y|YES|N|NO)$') { break }
+            if ([Console]::IsInputRedirected -and $answer -eq '') { $answer = 'N'; break }
+            Write-Console 'Please enter Y or N.'
+        }
+    } while ($answer -imatch '^(Y|YES)$')
+    if ($Audit.InstallerStatus -eq 'Failed') {
+        Add-Issue $Audit $Audit.InstallerNote (Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl')
     }
 }
 
@@ -965,7 +1016,8 @@ function New-Audit([string]$Root, [string]$Master, [string]$Working, [bool]$Nest
         InputError = ''; NormalizedRoot = $true
         ShowProgress = $false; ProgressWatch = [Diagnostics.Stopwatch]::StartNew()
         EncodingFallbacks = (New-Object System.Collections.ArrayList)
-        InstallerStatus = 'NotChecked'; InstallerNote = ''
+        InstallerStatus = 'NotChecked'; InstallerNote = ''; PromptInstallerRetry = $false; InstallerCanRetry = $true
+        InstallerRecoveryDirectory = (Join-Path $PSScriptRoot 'reports\installer-recovery')
         ScriptRenameNotes = (New-Object System.Collections.ArrayList)
         DocumentationNote = ''; ZeroByteFiles = @(); InventoryComplete = $false
     }
@@ -1412,6 +1464,8 @@ function Invoke-Checker {
         Write-Console ("`nChecking hotfix: " + (ConvertTo-SafeText $audit.Root))
         if ($DetailedReport) { Write-Console ('Selected master: ' + (ConvertTo-SafeText $audit.Master)) }
         $audit.ShowProgress = $true
+        $audit.InstallerRecoveryDirectory = $runFolder
+        $audit.PromptInstallerRetry = (-not $NonInteractive -and -not $HotfixPath -and -not $MasterPath -and -not $InputCsv)
         Invoke-Audit $audit
         if (-not $DetailedReport) {
             # Normal runs check both coverage directions. Repeated calls and

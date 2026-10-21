@@ -14,12 +14,20 @@ high-severity issue was identified in the reviewed code. This is not a security
 certification, a database deployment test, or an audit of hotfix SQL/Perl code.
 Actual customer hotfixes and a live SMB server were not exercised in this review.
 
+October 20 implementation follow-up: installer updates now use an exclusive
+read/write handle on the existing file and a verified recovery copy in the
+report folder outside every hotfix. This removes sibling staging files and the
+`File.Replace` operation involved in reported mapped-drive access errors.
+Interactive failures support retrying only this step with Y/N. The updated
+regressions cover restricted create/delete permissions, partial-write recovery,
+and retry behavior; this follow-up is not a new independent security audit.
+
 ## Findings addressed in this review
 
 | Finding | Impact and evidence | Updated behavior |
 | --- | --- | --- |
 | Installer examples mistaken for active code | Medium integrity risk. Four isolated reproductions put the only apparent `my $hotfix` assignment inside POD, a data section, a multiline string, or a heredoc. The previous updater modified each example and reported `Updated`. | Ordinary comments, POD, multiline quoted strings/backticks, and data/end sections do not count as active assignments. Complex contexts such as heredocs, regexes, quote operators and format bodies before a potential assignment cause an explicit failure without rewriting bytes. Exactly one supported active literal assignment is required. Escaped quote delimiters are supported. |
-| Live installer truncated during update | Low integrity risk identified in source review. The former write/SetLength sequence could expose a partially written installer if writing failed or execution stopped. No physical disk failure was simulated. | Prepare a complete, flushed sibling using exclusive CreateNew, recheck the source SHA-256/length while denying competing writers, then use Windows file replacement with an original backup. Never fall back to truncating the original. Before-replacement failures remove staging files; replacement failures retain recovery files and report both paths. Fault injection verifies preservation when the original has already moved to its backup name. |
+| Installer write interrupted | In-place writes can expose partial content if execution or storage fails. No physical disk failure was simulated. | Before writing, acquire exclusive read/write access, recheck SHA-256/length, and flush and verify an original recovery copy outside all hotfixes. Write and verify through the same handle. A caught write failure automatically restores and verifies the original; failed restoration preserves the external recovery copy and reports its path. No sibling files or delete/ACL-merge permissions are required in the hotfix. Abrupt termination can still leave partial content requiring manual recovery. |
 | Input capitalization used as hotfix name | Functional correctness issue. A lowercased path to a mixed-case folder generated a lowercased hotfix name. Windows Get-Item.Name also echoed that input casing. | Resolve the stored folder spelling through a metadata handle and use it for installer values, hook/DOCX filenames, and report names. The regression checks all three mutations through a differently cased input path. |
 
 Follow-up compatibility correction: the initial context guard also rejected the
@@ -74,8 +82,8 @@ them. Ordinary code after the last potential assignment does not block editing.
 
 ## Functional verification
 
-The complete regression harness passed **1,099 assertions** on Windows
-PowerShell 5.1. This includes real child CMD/PowerShell processes, not only
+The updated regression harness passed **1,137 assertions** on October 20 on
+Windows PowerShell 5.1. This includes real child CMD/PowerShell processes, not only
 function-level checks. It exercises:
 
 - Both coverage directions, all 93 supplied allowed-missing entries (92 unique
@@ -88,7 +96,8 @@ function-level checks. It exercises:
 - Installer changes across UTF-8/Windows-1252 and Unicode BOMs, unchanged
   surrounding bytes/line endings, no-op timestamps, escaped quotes, embedded
   examples, ambiguous content, word/next-line quote delimiters, read-only/linked
-  files, blocked replacement and simulated partial-replacement recovery.
+  files, blocked writing, restricted create/delete permissions, partial-write
+  restoration and external recovery, and interactive step-only retries.
 - All five hook renames, final inventory names, case-only renames, ambiguity,
   destination conflicts, byte/timestamp preservation and junction rejection.
 - DOCX renaming while preserving installation instructions, Office lock files
@@ -99,8 +108,8 @@ function-level checks. It exercises:
   protection, interactive master selection/confirmation, pauses and error exits.
 
 Fixture paths and SHA-256 hashes are checked before and after the suite.
-The security cases and installer-import correction add 109 assertions to the
-990-assertion baseline, including 32 for the import compatibility correction.
+The security, installer-import, and installer recovery/retry cases add 147
+assertions to the 990-assertion baseline, including 32 for import compatibility.
 AST inspection found no syntax errors, dynamic invocation operators, dynamic
 command names, or commands for expression execution, downloads, remote sessions,
 process launching or persistent policy changes in the PowerShell checker.
@@ -117,19 +126,22 @@ reports, test scratch data, and actual hotfixes are excluded.
 
 - Path checks and operations are separate. A hostile process with permission to
   replace files or parent directories can still race them. The installer denies
-  concurrent content writers during its final check, but permits delete sharing
-  required for replacement; this does not lock the whole directory tree. Run on
+  competing read/write/delete handles during its final check and write, but
+  this does not lock the whole directory tree. Run on
   folders and report locations you control and avoid concurrent modifications.
 - Inventory, parsing and renaming are not one filesystem transaction. Results
   describe the accessible snapshot. Successful permitted mutations are retained
   if another check later fails. Exit 2 requires reviewing the reported reason.
-- File replacement depends on the filesystem and Windows/provider behavior.
-  Unsupported replacement fails explicitly. Tests cover ordinary local success
-  and sharing/read-only failures, not power loss, disk exhaustion, every network
-  server, or all filesystem drivers. Replacement errors and interrupted
-  processes can leave inert `.hotfix-checker-*.tmp`/`.bak` siblings. Errors
-  identify recovery paths; no automatic recovery from interrupted execution or
-  disk-durability guarantee is claimed.
+- Installer updates require exclusive read/write access and an accessible
+  recovery destination outside every hotfix. Tests cover local success,
+  sharing/read-only failures, denied sibling creation/deletion, and injected
+  partial-write/restore failures, not power loss, disk exhaustion, every network
+  server, or all filesystem drivers. Caught write failures attempt restoration;
+  abrupt termination or storage disconnection may leave partial installer bytes
+  and an external recovery copy. Recovery is manual if restoration cannot run
+  or fails. No extra files are created inside the hotfix, and no disk-durability
+  guarantee is claimed. Artifacts from older checker versions are not deleted
+  automatically because they may contain an unrecovered original.
 - Per-script/depth limits do not set a total CPU/memory/inventory budget. Large
   trees, CSV inputs, long lines and detailed reports can consume resources.
   SMB operations can wait for Windows network timeouts. ACLs, ownership, and

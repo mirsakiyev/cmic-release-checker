@@ -44,6 +44,7 @@ function Audit-Path([string]$Root, [bool]$Nested = $false, [string]$Working = ''
     $master = Join-Path $Root 'sql\master.sql'
     if (-not $Working) { $Working = Split-Path -Parent $master }
     $audit = New-Audit $Root $master $Working $Nested
+    $audit.InstallerRecoveryDirectory = Join-Path $work '_installer-recovery'
     Invoke-Audit $audit
     return $audit
 }
@@ -482,28 +483,137 @@ die "Installer content must never execute";
     $recoveryRoot = New-TestHotfix 'Installer-recovery' 'select 1 from dual;' @{ 'v12hotfixinstall\v12hotfixinstall.pl' = 'my $hotfix = "OLD";' }
     $recoveryFile = Join-Path $recoveryRoot 'v12hotfixinstall\v12hotfixinstall.pl'
     $recoveryHash = (Get-FileHash -LiteralPath $recoveryFile).Hash
-    $replaceImplementation = ${function:Complete-InstallerReplacement}
+    $writeImplementation = ${function:Write-InstallerBytes}
+    $recoveryDirectory = Join-Path $work '_installer-recovery'
+    $recoveryTime = [IO.File]::GetLastWriteTimeUtc($recoveryFile)
     try {
-        # Fault injection models the documented Windows partial-replacement
-        # failure: original moved to backup, replacement not yet moved in.
-        function Complete-InstallerReplacement([string]$Temporary, [string]$Destination, [string]$Backup) {
-            [IO.File]::Move($Destination, $Backup)
-            throw 'Simulated replacement failure after moving the original.'
+        # A partial write must be rolled back through the same exclusive handle.
+        $script:installerWrites = 0
+        function Write-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+            $script:installerWrites++
+            if ($script:installerWrites -eq 1) {
+                $Stream.Position = 0; $Stream.WriteByte(88); $Stream.SetLength(1)
+                throw 'Simulated interrupted installer write.'
+            }
+            & $writeImplementation $Stream $Bytes
         }
         $recoveryAudit = Audit-Path $recoveryRoot
-        Assert-Equal $recoveryAudit.InstallerStatus 'Failed' 'A partial filesystem replacement is explicitly reported as failed'
-        Assert-Equal $recoveryAudit.ExitCode 2 'A partial replacement cannot be reported as a successful audit'
-        Assert-True (-not (Test-Path -LiteralPath $recoveryFile)) 'The failure simulation reached the missing-original-path state'
-        $recoveryFolder = Split-Path -Parent $recoveryFile
-        $savedOriginal = @(Get-ChildItem -LiteralPath $recoveryFolder -Force -Filter '.hotfix-checker-*.bak')
-        $savedReplacement = @(Get-ChildItem -LiteralPath $recoveryFolder -Force -Filter '.hotfix-checker-*.tmp')
-        Assert-Equal $savedOriginal.Count 1 'A partial replacement retains the original backup'
-        Assert-Equal $savedReplacement.Count 1 'A partial replacement retains the prepared replacement'
-        Assert-Equal (Get-FileHash -LiteralPath $savedOriginal[0].FullName).Hash $recoveryHash 'Recovery preserves every byte of the original installer'
-        Assert-Equal ([IO.File]::ReadAllText($savedReplacement[0].FullName).Trim()) 'my $hotfix = "Installer-recovery";' 'The complete prepared installer is also recoverable'
-        Assert-True ($recoveryAudit.InstallerNote.Contains($savedOriginal[0].FullName) -and $recoveryAudit.InstallerNote.Contains($savedReplacement[0].FullName)) 'The failure summary identifies both recovery paths'
-        Assert-True ((Get-CoverageSummary $recoveryAudit).Contains('Recovery files were preserved')) 'Recovery instructions reach the normal user summary'
-    } finally { ${function:Complete-InstallerReplacement} = $replaceImplementation }
+        Assert-Equal $recoveryAudit.InstallerStatus 'Failed' 'A recovered write failure is still reported as failed'
+        Assert-Equal $recoveryAudit.ExitCode 2 'A recovered write failure cannot report a successful audit'
+        Assert-Equal $script:installerWrites 2 'Failure automatically attempts original restoration'
+        Assert-Equal (Get-FileHash -LiteralPath $recoveryFile).Hash $recoveryHash 'Automatic recovery restores every original byte after truncation'
+        Assert-Equal ([IO.File]::GetLastWriteTimeUtc($recoveryFile).Ticks) $recoveryTime.Ticks 'Automatic recovery restores the original modification time'
+        Assert-True ($recoveryAudit.InstallerNote.Contains('original installer was restored and verified')) 'The summary explains successful restoration'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $recoveryRoot -Force -Recurse -File).Count) 2 'A failed write creates no extra files anywhere in the hotfix'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $recoveryDirectory -Force -File).Count) 0 'Successful rollback removes its external backup'
+
+        function Write-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+            $Stream.Position = 0; $Stream.WriteByte(88); $Stream.SetLength(1)
+            throw 'Simulated persistent write failure.'
+        }
+        $recoveryAudit = Audit-Path $recoveryRoot
+        Assert-Equal $recoveryAudit.ExitCode 2 'A failed restoration requires manual recovery'
+        Assert-True (-not $recoveryAudit.InstallerCanRetry) 'An unrestored original cannot be blindly retried'
+        $savedOriginal = @(Get-ChildItem -LiteralPath $recoveryDirectory -Force -Filter 'installer-original-*.bak')
+        Assert-Equal $savedOriginal.Count 1 'Failed restoration preserves one external recovery copy'
+        Assert-Equal (Get-FileHash -LiteralPath $savedOriginal[0].FullName).Hash $recoveryHash 'External recovery retains every byte of the original'
+        Assert-True (-not (Test-LocationInRoot $savedOriginal[0].FullName $recoveryRoot)) 'Recovery artifacts are outside the hotfix'
+        Assert-True ((Get-CoverageSummary $recoveryAudit).Contains($savedOriginal[0].FullName)) 'The user summary identifies the external recovery file'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $recoveryRoot -Force -Recurse -File).Count) 2 'Even failed restoration adds no files to the hotfix'
+        [IO.File]::WriteAllBytes($recoveryFile, [IO.File]::ReadAllBytes($savedOriginal[0].FullName))
+        [IO.File]::Delete($savedOriginal[0].FullName)
+    } finally { ${function:Write-InstallerBytes} = $writeImplementation }
+
+    $retryRoot = New-TestHotfix 'Installer-step-retry' 'select 1 from dual;' @{ 'v12hotfixinstall\v12hotfixinstall.pl' = 'my $hotfix = "OLD";' }
+    $retryFile = Join-Path $retryRoot 'v12hotfixinstall\v12hotfixinstall.pl'
+    $retryHash = (Get-FileHash -LiteralPath $retryFile).Hash
+    $script:retryLock = [IO.File]::Open($retryFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $inventoryImplementation = ${function:Get-Inventory}
+    try {
+        $script:installerPrompts = 0; $script:installerInventories = 0
+        function Get-Inventory($Audit) { $script:installerInventories++; & $inventoryImplementation $Audit }
+        function Read-Host([string]$Prompt) {
+            $script:installerPrompts++
+            if ($script:installerPrompts -eq 1) { return 'maybe' }
+            if ($script:installerPrompts -eq 2) { return 'Y' }
+            return 'N'
+        }
+        $retryAudit = New-Audit $retryRoot (Join-Path $retryRoot 'sql\master.sql') (Join-Path $retryRoot 'sql') $false
+        $retryAudit.PromptInstallerRetry = $true
+        $retryAudit.InstallerRecoveryDirectory = $recoveryDirectory
+        Invoke-Audit $retryAudit
+        Assert-Equal $script:installerPrompts 3 'Invalid input re-prompts; another failed Y retry offers Y/N again'
+        Assert-Equal $script:installerInventories 1 'An installer retry never reruns the inventory'
+        Assert-Equal $retryAudit.ExitCode 2 'Declining a failed installer retry leaves the audit incomplete'
+        Assert-Equal $retryAudit.Issues.Count 1 'Failed attempts do not duplicate final installer issues'
+        Assert-Equal (Get-FileHash -LiteralPath $retryFile).Hash $retryHash 'Declining a retry preserves the locked original'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $retryRoot -Recurse -Force -File).Count) 2 'Repeated access failures add no files to the hotfix'
+
+        $script:installerPrompts = 0; $script:installerInventories = 0
+        function Read-Host([string]$Prompt) {
+            $script:installerPrompts++
+            $script:retryLock.Dispose(); $script:retryLock = $null
+            return 'yes'
+        }
+        $retryAudit = New-Audit $retryRoot (Join-Path $retryRoot 'sql\master.sql') (Join-Path $retryRoot 'sql') $false
+        $retryAudit.PromptInstallerRetry = $true
+        $retryAudit.InstallerRecoveryDirectory = $recoveryDirectory
+        Invoke-Audit $retryAudit
+        Assert-Equal $retryAudit.InstallerStatus 'Updated' 'Y retries successfully after a competing handle closes'
+        Assert-Equal $retryAudit.ExitCode 0 'A successful retry clears the earlier incomplete result'
+        Assert-Equal $retryAudit.Issues.Count 0 'Recovered access failures do not remain in the final issues'
+        Assert-Equal $script:installerPrompts 1 'A successful retry needs no further prompt'
+        Assert-Equal $script:installerInventories 1 'Successful retry also leaves other checking stages alone'
+        Assert-True ((Get-CoverageSummary $retryAudit) -notmatch 'Installer update failed:') 'The final summary contains only the successful installer result'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $retryRoot -Recurse -Force -File).Count) 2 'A successful retry leaves no extra hotfix files'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $recoveryDirectory -Force -File).Count) 0 'A successful retry removes the external recovery copy'
+    } finally {
+        if ($script:retryLock) { $script:retryLock.Dispose() }
+        Remove-Item -LiteralPath function:Read-Host
+        ${function:Get-Inventory} = $inventoryImplementation
+    }
+
+    $restrictedRoot = New-TestHotfix 'Installer-no-create-delete' 'select 1 from dual;' @{ 'v12hotfixinstall\v12hotfixinstall.pl' = 'my $hotfix = "OLD";' }
+    $restrictedFolder = Join-Path $restrictedRoot 'v12hotfixinstall'
+    $restrictedFile = Join-Path $restrictedFolder 'v12hotfixinstall.pl'
+    $folderAcl = Get-Acl -LiteralPath $restrictedFolder
+    $fileAcl = Get-Acl -LiteralPath $restrictedFile
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    try {
+        $denyFolder = Get-Acl -LiteralPath $restrictedFolder
+        $denyFolder.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($currentSid,
+            ([Security.AccessControl.FileSystemRights]::CreateFiles -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles),
+            [Security.AccessControl.AccessControlType]::Deny))
+        Set-Acl -LiteralPath $restrictedFolder -AclObject $denyFolder
+        $denyFile = Get-Acl -LiteralPath $restrictedFile
+        $denyFile.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($currentSid,
+            [Security.AccessControl.FileSystemRights]::Delete, [Security.AccessControl.AccessControlType]::Deny))
+        Set-Acl -LiteralPath $restrictedFile -AclObject $denyFile
+        $creationDenied = $false; $deletionDenied = $false
+        try { $probe = [IO.File]::Open((Join-Path $restrictedFolder 'must-not-be-created.tmp'), [IO.FileMode]::CreateNew); $probe.Dispose() }
+        catch [UnauthorizedAccessException] { $creationDenied = $true }
+        try { [IO.File]::Delete($restrictedFile) } catch [UnauthorizedAccessException] { $deletionDenied = $true }
+        Assert-True ($creationDenied -and $deletionDenied) 'The permission regression actually forbids sibling creation and deleting the installer'
+        $restrictedAudit = Audit-Path $restrictedRoot
+        Assert-Equal $restrictedAudit.InstallerStatus 'Updated' 'Updating requires no create/delete permissions in the hotfix directory'
+        Assert-Equal $restrictedAudit.ExitCode 0 'An editable installer with restricted directory permissions completes normally'
+        Assert-Equal ([IO.File]::ReadAllText($restrictedFile).Trim()) 'my $hotfix = "Installer-no-create-delete";' 'The restricted installer receives the correct value'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $restrictedRoot -Force -Recurse -File).Count) 2 'Restricted-permission success creates no extra hotfix files'
+        Assert-Equal (Get-Acl -LiteralPath $restrictedFile).Sddl $denyFile.Sddl 'Writing keeps the installer permissions unchanged'
+    } finally {
+        Set-Acl -LiteralPath $restrictedFile -AclObject $fileAcl
+        Set-Acl -LiteralPath $restrictedFolder -AclObject $folderAcl
+    }
+
+    $unsafeRecoveryRoot = New-TestHotfix 'Installer-unsafe-recovery' 'select 1 from dual;' @{ 'v12hotfixinstall\v12hotfixinstall.pl' = 'my $hotfix = "OLD";' }
+    $unsafeRecoveryFile = Join-Path $unsafeRecoveryRoot 'v12hotfixinstall\v12hotfixinstall.pl'
+    $unsafeRecoveryHash = (Get-FileHash -LiteralPath $unsafeRecoveryFile).Hash
+    $unsafeRecoveryAudit = New-Audit $unsafeRecoveryRoot (Join-Path $unsafeRecoveryRoot 'sql\master.sql') (Join-Path $unsafeRecoveryRoot 'sql') $false
+    $unsafeRecoveryAudit.InstallerRecoveryDirectory = Join-Path $unsafeRecoveryRoot 'must-not-create'
+    Invoke-Audit $unsafeRecoveryAudit
+    Assert-Equal $unsafeRecoveryAudit.ExitCode 2 'A recovery destination inside the hotfix is refused'
+    Assert-Equal (Get-FileHash -LiteralPath $unsafeRecoveryFile).Hash $unsafeRecoveryHash 'An unsafe recovery location never changes the installer'
+    Assert-True (-not (Test-Path -LiteralPath $unsafeRecoveryAudit.InstallerRecoveryDirectory)) 'Unsafe recovery validation runs before directory creation'
     $matchingAttributes = [IO.File]::GetAttributes($installerFile)
     try {
         [IO.File]::SetAttributes($installerFile, ($matchingAttributes -bor [IO.FileAttributes]::ReadOnly))
@@ -520,6 +630,24 @@ die "Installer content must never execute";
         Assert-Equal $readOnlyAudit.InstallerStatus 'Failed' 'An installer write failure is explicitly recorded'
         Assert-Equal (Get-FileHash -LiteralPath $readOnlyFile -Algorithm SHA256).Hash $readOnlyHash 'A rejected installer write preserves the source bytes'
     } finally { [IO.File]::SetAttributes($readOnlyFile, $readOnlyAttributes) }
+    $cliRetryRoot = New-TestHotfix 'Installer-interactive-retry' 'select 1 from dual;' @{ 'v12hotfixinstall\v12hotfixinstall.pl' = 'my $hotfix = "OLD";' }
+    $cliRetryFile = Join-Path $cliRetryRoot 'v12hotfixinstall\v12hotfixinstall.pl'
+    $cliRetryHash = (Get-FileHash -LiteralPath $cliRetryFile).Hash
+    $cliRetryLock = [IO.File]::Open($cliRetryFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $cliRetry = Run-Interactive $checker @($cliRetryRoot, '', '1', 'Y', 'N') 'installer-y-n-retry' -NoFinalPause
+        Assert-Equal $cliRetry.ExitCode 2 'Real interactive PowerShell reports an incomplete run after Y fails and N declines'
+        Assert-Equal @([regex]::Matches($cliRetry.Output, 'Retry only the installer update step\? \(Y/N\)')).Count 2 'Real interactive mode prompts again after a failed retry'
+        Assert-Equal @([regex]::Matches($cliRetry.Output, 'Scanning hotfix folders')).Count 1 'Real interactive retries do not repeat the other checking stages'
+        $cliRetrySummary = @(Get-ChildItem -LiteralPath (Join-Path $work 'installer-y-n-retry-reports') -Recurse -File -Filter 'summary_*.txt')
+        Assert-Equal $cliRetrySummary.Count 1 'Installer retries produce only one final report'
+        Assert-True ($cliRetry.Output.Contains(([IO.File]::ReadAllText($cliRetrySummary[0].FullName)).TrimEnd())) 'The final retry failure agrees between console and saved report'
+        $cliNoRetry = Run-Cli @('-HotfixPath', $cliRetryRoot, '-MasterPath', 'sql\master.sql', '-NonInteractive') 'installer-no-prompts' $true
+        Assert-Equal $cliNoRetry.ExitCode 2 'A noninteractive installer access failure returns exit 2'
+        Assert-True (([IO.File]::ReadAllText($cliNoRetry.Log)) -notmatch 'Retry only the installer') 'Automated runs never wait for installer retry input'
+        Assert-Equal (Get-FileHash -LiteralPath $cliRetryFile).Hash $cliRetryHash 'Interactive and automated failures preserve all original bytes'
+        Assert-Equal (@(Get-ChildItem -LiteralPath $cliRetryRoot -Recurse -Force -File).Count) 2 'Real interactive and CMD failures add no files inside the hotfix'
+    } finally { $cliRetryLock.Dispose() }
     $installerLinkTarget = Join-Path $work 'installer-link-target'
     [void](New-Item -ItemType Directory -Path $installerLinkTarget)
     $linkedInstaller = Join-Path $installerLinkTarget 'v12hotfixinstall.pl'

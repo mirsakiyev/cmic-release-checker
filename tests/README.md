@@ -86,14 +86,26 @@ format contexts must fail without modifying bytes. Unambiguous assignments
 around documentation, strings, data markers, and CR-only line endings still
 update correctly. Escaped quote/interpolation characters must round-trip and
 already matching values remain unchanged. A competing read handle must block
-replacement, preserve the original bytes, remove the staging file, and allow a
-successful retry after closing. Differently cased input paths must retain the
-stored hotfix-folder spelling in installer values and renamed files.
-Quote operators with word or next-line delimiters are also rejected. A separate
-fault-injection case simulates replacement failing after the original is moved:
-both the byte-identical original backup and the complete prepared replacement
-must survive, with recovery paths in the summary and exit 2. This models a
-documented Windows error condition; it does not simulate physical disk failure.
+writing, preserve the original bytes, and allow a successful retry after closing.
+Success, failure, and retries must add no files inside the hotfix. Differently
+cased input paths must retain the stored hotfix-folder spelling in installer
+values and renamed files. Quote operators with word or next-line delimiters are
+also rejected.
+
+Fault injection truncates the installer during writing and verifies automatic
+restoration of the original bytes and timestamp. A persistent write/restore
+failure must retain a verified original copy outside the hotfix, report its path,
+and return exit 2. An actual Windows ACL case denies creating sibling files and
+deleting the installer while still allowing an update through the existing file.
+An unsafe recovery location must be rejected before creating any directory or
+writing installer bytes. These tests do not simulate physical disk failure or
+connect to a live SMB server.
+
+Installer retry tests cover invalid answers, repeated failures with Y then N,
+success after releasing a lock, no duplicate final issues, and no repeated
+inventory. Real interactive PowerShell checks Y/N prompt wiring, one final report,
+and console/TXT agreement. A real noninteractive CMD run must return exit 2
+without asking for input.
 
 Installer import regressions use the supplied module/header declarations,
 including `use Fcntl qw(:DEFAULT :flock);`, in the encoding/BOM cases and a real

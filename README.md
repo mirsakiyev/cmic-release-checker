@@ -289,15 +289,32 @@ A missing installer is skipped. Comments, other variables, whitespace, line
 endings, the encoding, and any byte-order mark are preserved. The checker does
 not execute the Perl file. An actual edit is noted in the summary.
 
-Installer updates prepare and flush a complete temporary file in the same
-directory, recheck the original bytes while denying other writers, and use
-Windows file replacement. The live installer is never truncated in place.
-The original is retained in a temporary backup during replacement; both
-temporary files are removed after success. A failure before replacement removes
-the staged file. If replacement itself fails, recovery files are preserved and
-their paths are included in the failure summary. There is no fallback to an
-in-place write. An interrupted process may leave `.hotfix-checker-*.tmp` or
-`.hotfix-checker-*.bak` siblings, which are never executed.
+Installer updates create no temporary, backup, or staging files anywhere inside
+the hotfix. The checker opens the existing installer for exclusive read/write
+access, checks that its original bytes still match, and saves a flushed,
+SHA-256-verified recovery copy in the run's report folder **outside all scanned
+hotfixes**. It then writes and verifies the new content through the same open
+handle. This avoids `File.Replace` and its additional delete/rename and ACL-merge
+permission requirements on mapped/network drives. File permissions are preserved;
+read-only attributes and access controls are not changed.
+
+If writing fails, the checker automatically restores and verifies the original
+bytes before releasing the handle. Recovery copies are deleted after success or
+verified restoration. If restoration also fails, the original recovery copy stays
+in the report folder and its exact path is reported; restore it before running
+the update again. A forcibly stopped process, power loss, or disconnected share
+can interrupt writing before restoration; the external recovery copy is retained
+in that situation. No recovery artifact is written in the hotfix folder.
+
+In the interactive workflow (including double-clicking the BAT), a failed update
+shows the reason and asks `Retry only the installer update step? (Y/N)`. Close any
+process holding the file open or resolve its write permissions, then enter `Y`.
+Another failure offers the same choice again. `N` continues with an incomplete
+installer result; a successful retry clears the earlier installer failure. The
+inventory, master checks, and filename changes are not rerun. Supplied paths,
+CSV input, and `-NonInteractive` runs remain prompt-free and return exit `2` on
+failure. Failed restoration or recovery-copy cleanup requires reviewing the
+reported recovery path instead of an automatic retry.
 
 If the installer cannot be updated, or the checker cannot find exactly one
 literal `my $hotfix` assignment, the run reports the reason and exits with `2`.
