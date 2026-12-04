@@ -2,11 +2,20 @@
 
 Checks which files in a hotfix folder are directly called by a selected SQL
 master, then checks whether the files called by that master are present in the
-hotfix folder. It also synchronizes the installer's `my $hotfix` value with the
+hotfix folder. Before checking calls, it corrects the generated hotfix ID in the
+selected master SQL script. It also synchronizes the installer's `my $hotfix` value with the
 hotfix folder name and renames the five supported Perl/undeploy scripts inside
 `sql` to match that name. It also checks for zero-byte files and renames the
 hotfix DOCX in `documentation`, preserving the installation instructions.
-It never executes hotfix scripts.
+The BAT launcher starts the adjacent checker in Windows PowerShell. Interactive,
+command-line, and CSV selections all use the same file audit. It reads SQL,
+PL/SQL, hooks, and deployment scripts as data. It never runs them, launches a
+database client, or connects to a database. **Local file changes** records edits
+on disk, including changes to SQL text that a separate deployment might later use.
+
+Every run checks the selected master for direct calls to
+`create_z_audit_columns_trap_delete.pb`. A detected call prints
+**PROHIBITED HOTFIX SCRIPT CALL** in the console and saved summary.
 
 ## Use
 
@@ -20,16 +29,18 @@ Double-click **Hotfix-Checker.bat**:
    master for this hotfix. Enter `Y` to use it. Enter `N` to choose another master
    by number or use `M` to enter its path. If no matching file exists, the manual
    selection menu appears automatically. Names are matched ignoring case.
-3. Read the result, counts, and list of files with no matching call in the master.
-   The next section checks master calls for missing files and shows only a count
-   for allowed missing calls. The final file check lists 0KB files, or states that
-   none were found. Actual documentation or script renames appear near the top.
+3. If the selected master needs a JIRA hotfix case and has a closing `SPOOL OFF`,
+   enter the JIRA build number for this hotfix or press Enter to skip it.
+4. Read the result for each hotfix. Prohibited calls, incomplete checks, and
+   zero-byte files appear before routine observations. The saved report path
+   appears on the last line of each hotfix summary.
 
 Encoding is automatic by default: Unicode BOMs take precedence; otherwise the
 checker tries strict UTF-8, then Windows-1252 if UTF-8 decoding fails. It does
 not ask an encoding question. Each fallback appears in the summary and applies
-only to that file, so UTF-8 child scripts retain their decoding. SQL source files
-are never rewritten. Use `-ScriptEncoding UTF8` to require strict UTF-8.
+only to that file, so UTF-8 child scripts retain their decoding. The selected
+master uses this same encoding for corrections. Use `-ScriptEncoding UTF8` to
+require strict UTF-8.
 
 The same summary appears in the CMD window and in a named file beside the utility:
 
@@ -45,55 +56,47 @@ multi-hotfix runs. If the folder already exists, `_2`, `_3`, and so on are added
 to the folder name to preserve earlier reports. The window stays open so you can
 read the result.
 
-The startup title and four main summary sections use matching 83-column
-asterisk boxes in CMD and in the saved TXT file. The same section styling is
-also used in detailed reports and their combined-total header.
+The console and TXT use the same wording and section order. In the terminal,
+the hotfix ID is cyan, optional-review headings and totals are blue, and
+prohibited or incomplete headings are red. The entire **Local file changes**
+section is green, including both paths on each rename row. During interactive
+startup, the title and the **Detected master** and **Checking hotfix** labels
+are cyan. Their paths use the default foreground. The missing-JIRA notice is
+yellow. Input prompts, instructions, and routine progress use the default foreground.
+Redirected console output is plain
+UTF-8. TXT and CSV files also contain plain text. Progress messages appear only in the console.
 
-Every summary places `Executed by: <current Windows username>` below its title
-box and before the hotfix path. The username is detected automatically from the account running
-the script and is included in normal, detailed, and combined summaries.
+The optional-review total adds the number of uncalled files and the number of
+unmatched master call sites. Each unmatched call has one row with its target
+and master script line number. Repeated calls appear in source order.
+A completed clean run says
+`Check complete. No findings.` Empty sections are omitted. Local file changes
+list only edits applied during this run. Detailed reports also include the
+Windows username, reference evidence, and audit counts.
 
-While checking, the console shows validation, folder scanning, master reading,
-and saving stages. Longer scans also show file or parsed-line counts. These
-progress messages do not add anything to the saved summary.
-
-Example summary:
+Example of a completed run with three items for optional review
 
 ```text
-***********************************************************************************
-*  Hotfix Checker                                                                 *
-***********************************************************************************
-Executed by: Aslan.Mirsakiyev
-Hotfix: C:\Aslan\TEMP\V12-023-2-02-HF-AMA-21
-Selected master: C:\Aslan\TEMP\V12-023-2-02-HF-AMA-21\sql\V12-023-2-02-HF-AMA-21.sql
-Result: NO - 2 file(s) have no matching call in the master.
-Files checked: 5
-Files called by master: 3
-Files with no matching call: 2
+HOTFIX CHECKER
+V12-023-2-02-HF-SPH-14
+Master  sql\V12-023-2-02-HF-SPH-14.sql
 
-***********************************************************************************
-*  Files with no matching call in the master                                      *
-***********************************************************************************
-  sql\extra_patch.sql
-  sql\unused_package.pkb
+Check complete. 3 items for optional review.
 
-***********************************************************************************
-*  Master call file check (hotfix folder)                                         *
-***********************************************************************************
-File presence result: NO - 1 required call(s) have no matching file in the hotfix folder.
-Master calls checked: 5
-Calls with files present: 3
-Allowed missing calls ignored: 1
-Required calls missing files: 1
+Files with no matching call in the master (2)
+  jspsql\review_step.sql
+  sql\review_alias.syn
 
-Required files missing from hotfix folder (master line numbers)
-  missing_patch.pb (line 12)
+Master calls with no matching file (1)
+  example_patch_step.sql (master script line 87)
 
-***********************************************************************************
-*  0KB file check                                                                 *
-***********************************************************************************
-0KB files were not found.
+Local file changes
+  Master SQL: updated 8 hotfix ID references
+  UIG HOT FIX: 01 → 14
+  SYS_CUSTOM_HOTFIX_CODE: set to V12-023-2-02-HF-SPH-14
 
+Saved report
+  C:\HotfixAudits\20261204_0300PM_V12-023-2-02-HF-SPH-14\summary_V12-023-2-02-HF-SPH-14.txt
 ```
 
 ## From CMD
@@ -116,7 +119,8 @@ Windows PowerShell 5.1 is required; no additional tools or modules are needed.
   and `uig\sql\aperror.dat`. The summary notes this filename-presence match;
   it does not establish which copy SQL*Plus executes. Extensionless calls assume
   `.sql`.
-- All hotfix files are checked recursively except the selected master and files
+- Direct-call coverage excludes the selected master, every copy of the prohibited
+  script, the version scripts and exact filenames described below, and files
   ending in `.ear`, `.java`, `.war`, `.bc`, `.zip`, `.docx`, `.wft`, `.perl`, `.pl`,
   `.txt`, `.cmd`, `.sh`, `.bat`, `.undeploy`, `.properties`, `.jar`, or `.deploy`. These exclusions ignore case.
 - Calls with explicit paths use exact path matching. `START`/`@` paths use the
@@ -128,11 +132,51 @@ Windows PowerShell 5.1 is required; no additional tools or modules are needed.
   quote state. START-looking text inside them never counts, and active calls
   after the closing quote remain visible. SQL*Plus prompts and control text
   cannot leave an open SQL literal that hides later calls.
+- Oracle procedure calls (`EXEC`, `EXECUTE`, `CALL`), `FUNCTION` declarations,
+  and PL/SQL variables such as `r number;` do not invoke script files.
+  Standalone SQL*Plus `R` and `RUN` operate on the statement buffer and still
+  require review. `SET ESCAPE OFF` permits subsequent literal calls to resolve,
+  including in child scripts. Variable-built targets still require review.
+- An external invocation such as `HOST sqlplus` in the selected master appears
+  with its source file and line. In helpers, this diagnostic applies only with
+  `-IncludeNested`. The checker omits its arguments from console, TXT, and CSV evidence.
+  Static analysis cannot establish its downstream calls, so the result is
+  incomplete even when all ordinary files match.
 - Variables, ambiguous filenames, unsupported calls, read errors, and skipped
-  links require review. Specific error reasons and unresolved-script notes remain
-  visible; the two repeated general incomplete-check notes are omitted.
-  Incomplete exit codes and detailed diagnostics are retained.
-  An uncalled supporting file does not necessarily indicate a deployment error.
+  links can leave the check incomplete. The summary gives the reason and
+  available source evidence above routine observations.
+
+### Expected version scripts
+
+Version scripts can ship without a direct master call. The checker matches the
+whole filename in any hotfix subfolder, ignoring case. All three formats end with an
+underscore, one or more revision digits, an optional single `c` or `s`, and `.sql`.
+
+| Format | Approved prefixes | Examples |
+| --- | --- | --- |
+| DA prefix, hyphen, then one or more digits | `DA_BI`, `DA_CAM`, `DA_CB`, `DA_CF`, `DA_ECMDEV`, `DA_FCST`, `DA_FIN`, `DA_GCS1`, `DA_GG`, `DA_HCM`, `DA_INFRA`, `DA_JBJCPC`, `DA_NTGRTN`, `DA_PC`, `DA_TOOL`, `DA_WKF` | `DA_BI-888_1.sql`, `DA_CAM-10098_1c.sql`, `DA_TOOL-7006_1s.sql` |
+| Two-digit prefix immediately followed by one or more digits | `06`, `11`, `13`, `14`, `15`, `16`, `17`, `18`, `19`, `20`, `21`, `22`, `23`, `24`, `25` | `0612345_2.sql`, `2486594_4.sql`, `2511111_1.sql` |
+| Prefix, module, hyphen, then one or more digits | `DAR_`, `OWKF_` followed by a module starting with a letter and containing only letters and digits | `OWKF_ECMDEV-15974_1c.sql`, `DAR_CF-38207_1.sql` |
+
+These files stay in the inventory. The checker still reports an empty version
+script or a missing version script called by the master. With `-IncludeNested`,
+it follows resolved references in version scripts normally. Names such as `1286594_4.sql`,
+`2686594_4.sql`, `DA_OTHER-123_1.sql`, and `2486594.sql` still require a
+direct master call.
+
+### Exact filenames that can ship without a master call
+
+`$script:CoverageExemptBaseNames` in `Hotfix-Checker.ps1` contains 430 base
+filenames. Each qualifies as written or with one leading `DAR_` or `OWKF_`.
+The checker compares the entire leaf filename in any subfolder, ignoring case.
+Examples include `ai.syn`, `DAR_ai#.vw`, `OWKF_JSR_JC.vw`, and
+`DAR_dbdefine_verify_HF2.sql`. Names such as `OWKF_JSR_NEW.vw`,
+`DAR_ai_custom.tab`, and `DAR_OWKF_ai.syn` still need a direct master call.
+
+These exemptions apply only to direct-call coverage. The inventory, zero-byte
+check, and nested traversal use the actual filenames. A call to `DAR_ai.syn`
+still counts as missing if the package contains only `ai.syn` or `OWKF_ai.syn`.
+The separate allowed-missing list continues to govern absent targets.
 
 ## Master calls missing from the hotfix
 
@@ -149,8 +193,8 @@ The separate `$script:AllowedMissingCallTargets` list near the top of
 maintain the exceptions. It matches whole filenames ignoring case, including
 path-qualified calls. Extensionless calls such as `ptfcompx` assume `.sql`.
 The same exceptions apply to `START`, `@`, and `@@` master calls. A listed
-target absent from the hotfix contributes to **Allowed missing calls ignored**
-and does not fail either report mode. The ignored filenames are not printed in
+target absent from the hotfix contributes to the detailed **Allowed missing calls ignored** count
+and does not fail the file-presence check. The ignored filenames are not printed in
 the summary. A listed file supplied in the hotfix is checked normally, including
 whether it has a master call.
 
@@ -158,14 +202,32 @@ Comments, output text, and SQL string literals do not count as calls. Dynamic or
 malformed targets, unsupported invocations, and unknown suffixes still require
 review; the exception list does not turn an uncertain call into a pass. A read
 error or incomplete inventory makes the presence result provisional.
-The file-check counts include only `START`, `@`, and `@@` calls. Generic
-unsupported-command diagnostics, such as those for `EXEC`, `CALL`, or `HOST`,
-remain in the detailed audit. The normal summary omits the manual-review list;
-unresolved script calls receive a short note directing you to `-DetailedReport`,
-where source lines and reasons are available. Detailed reference CSVs also
+Unresolved calls and unreadable scripts appear under **Incomplete checks** with
+the source location and available evidence. Detailed reference CSVs also
 retain the `IgnoredMissing` status for allowed absences.
 `-IncludeNested` retains its existing nested diagnostics; the new section and
 its exceptions apply only to calls in the selected master.
+
+## Prohibited hotfix script call
+
+Remove any direct call to `create_z_audit_columns_trap_delete.pb` from the
+selected master before deployment. The checker matches the complete filename
+ignoring case in active SQL*Plus `START`, `STA`, `STAR`, `@`, and `@@` calls.
+Quoted paths, arguments and the compiler's trailing semicolon are supported.
+The warning applies even when the target is absent or its absence is allowed.
+An uncalled copy can ship in the package. Comments, `PROMPT` output, SQL string
+literals and similar filenames do not trigger the warning.
+
+The console and saved TXT identify the hotfix, master's relative path, line
+number and detected call. Each selected master is checked independently.
+A confirmed direct call gives exit 1 in an otherwise complete run. If another
+check is incomplete, the warning stays visible and exit 2 takes precedence.
+
+By default the checker resolves the master's calls against the inventory.
+Only `-IncludeNested` opens resolved helpers for general script-call analysis.
+A helper's reference can appear in detailed nested results without triggering
+the prohibited-call warning. A helper's `HOST` command can make the nested
+analysis incomplete. It has no effect on a direct-only run.
 
 ## Optional details and automation
 
@@ -173,7 +235,7 @@ its exceptions apply only to calls in the selected master.
 and combined totals. Detailed summaries also use `summary_HOTFIX.txt` inside
 each hotfix's named folder. Multi-hotfix detailed runs save combined totals in
 a separate `DATE_TIME_Combined` folder. These details are optional; normal runs
-save only one summary TXT per hotfix. `-IncludeNested` inspects reachable scripts, but files called only
+save only one summary TXT per hotfix. `-IncludeNested` adds nested reference diagnostics to coverage, but files called only
 indirectly still have no direct call in the master.
 
 For multiple hotfixes from CMD, use `-InputCsv inputs.csv` with columns
@@ -207,9 +269,8 @@ fresh folders and refuse to overwrite existing files or hardlinks.
 
 Terminal controls and invisible direction markers are shown as `\uXXXX` escapes.
 Formula-like values in detailed CSVs receive a visible `text:` prefix; downstream
-CSV consumers must account for that prefix. Hotfix SQL file contents remain
-unchanged. The only hotfix changes are the installer assignment update and
-the supported script and documentation filename changes described below.
+CSV consumers must account for that prefix. The checker can update the selected
+master and installer, and rename the supported hooks and hotfix document.
 
 ## 0KB files
 
@@ -219,8 +280,8 @@ without regard to case. The separate master-call coverage exclusions do not
 apply to this check: empty ZIP, DOCX, Java, bundle, and other files still count.
 The selected master is also checked. Nonempty files smaller than 1KB do not count.
 
-Both summary modes list each zero-byte file by its relative path. A complete
-scan with no findings says `0KB files were not found.` Zero-byte findings return
+Both summary modes list each zero-byte file by its relative path under
+**Zero-byte files**. This section appears only when findings exist. They return
 exit code `1`, even when both master-call checks pass. If part of the folder
 cannot be scanned, the summary identifies the result as incomplete instead of
 claiming that no zero-byte files exist. This check does not modify any files.
@@ -266,13 +327,101 @@ the suffixes use the lowercase spelling above. Case-only differences are fixed.
 File contents and modification times are preserved. Already matching names and
 absent suffixes are skipped. Other suffixes, `.pl` files, backups, unrelated
 prefixes, and files in subfolders are left alone. Renames appear in the summary
-only when a name actually changes. The audit inventories the final filenames;
-it does not rewrite calls inside SQL or Perl files.
+only when a name actually changes. The audit checks the corrected master
+against the final filenames.
 
 If more than one file matches a suffix, or its destination already exists, those
 files are preserved and the run reports an incomplete result with the reason.
 Other unambiguous suffixes can still be renamed. Symbolic links and junctions
 are not followed for renames.
+
+## Selected master hotfix ID
+
+Rename the folder and its master SQL file to the intended hotfix ID before
+running the checker. For example, select `sql\V12-023-2-02-HF-SPH-14.sql` in
+the `V12-023-2-02-HF-SPH-14` folder. The folder supplies the target spelling
+and final build digits, including leading zeros. The master's filename must
+match that ID ignoring case. The compiler ID uses the same prefix with build `01`.
+
+The checker prepares the following changes together:
+
+- Replace complete compiler IDs throughout the selected master, including log
+  filenames, messages and SQL strings. For example,
+  `SPOOL V12-023-2-02-HF-SPH-01.TXT aPpEnD` becomes
+  `SPOOL V12-023-2-02-HF-SPH-14.TXT aPpEnD`. Longer IDs and other families
+  keep their own identifiers.
+- If the master contains the compiler's `PROMPT` release banner, update the
+  build in `UIG HOT FIX 01`. For build `14`, only the two digits change.
+  Indentation, spaces and tabs are preserved. For builds of a different width,
+  the checker adjusts available padding to keep the banner aligned.
+- Set the single literal `SYS_CUSTOM_HOTFIX_CODE` assignment in the SET list
+  of an active `UPDATE da.sysopt` to the full target ID. For build `01` this
+  still fills an empty value. Comments, quoted examples and WHERE predicates
+  cannot supply the required assignment.
+
+The banner is optional. A master without it still gets every complete compiler
+ID replaced and its `SYS_CUSTOM_HOTFIX_CODE` set.
+
+The **Local file changes** section shows the number of full IDs replaced when
+positive, the banner build transition when applied, and any new assignment. A name mismatch, unrecognized
+build, or missing or ambiguous assignment prevents the ID correction and makes
+the run incomplete (exit `2`). Other checks still run. This also applies to
+manually selected masters and CSV input.
+
+After validation, the checker applies the ID changes in one protected update
+before inventory and call analysis. It preserves the encoding, BOM, line
+endings and final newline state. An already correct file keeps its timestamp.
+The same exclusive write, SHA-256 verification and rollback used for the
+installer protect the master. If restoration fails, the report identifies the
+`master-original-*.bak` recovery file outside the hotfix. Correction is limited
+to the selected master, including when `-IncludeNested` is enabled.
+
+## JIRA hotfix case in the selected master
+
+The checker searches the complete original text of each master line for
+`JIRA HOTFIX CASE is BUILD-`, ignoring case and allowing spaces or tabs between
+words. Comments and `PROMPT` lines count, including markers after `EXIT`.
+The suffix may contain anything or be empty. Comments, alternative formatting,
+duplicates and placeholders such as `BUILD-XXXXX` count as recorded cases.
+A bare `BUILD-12312` or a marker in a helper cannot satisfy the master check.
+
+When the marker is missing and the master has an active `SPOOL OFF`, the
+interactive launcher identifies the hotfix and displays the following prompt.
+
+```text
+JIRA hotfix case is missing from the master script.
+Enter the JIRA build number (e.g. 12312 or BUILD-12312), or press Enter to skip:
+```
+
+Enter digits or a `BUILD-` prefix followed by digits. The checker inserts the
+marker directly above the last active `SPOOL OFF`. For example, entering
+`build-00123` produces these lines in a master that ends with `EXIT`.
+
+```sql
+PROMPT JIRA HOTFIX CASE is BUILD-00123
+SPOOL OFF
+EXIT
+```
+
+The command can use mixed case, indentation, spaces or tabs. Occurrences in
+comments, `PROMPT` output and SQL literals are ignored. If the marker is missing
+and there is no active command, the checker skips the prompt and reports
+`JIRA marker could not be inserted: no SPOOL OFF found in the master script`.
+Pressing Enter or ending input skips insertion. Supplied paths, CSV input and
+`-NonInteractive` runs report a missing case without prompting. A missing case
+alone gives exit `1` and is separate from the optional-review count.
+
+All modes automatically move a marker left at EOF by the previous checker
+when it is the only marker, is the last nonblank line, and exactly matches
+`PROMPT JIRA HOTFIX CASE is BUILD-` followed by digits after the last active
+`SPOOL OFF`. The move keeps the recorded number, including leading zeros.
+
+Both edits use the master after ID correction and preserve the spool command,
+subsequent lines, encoding, BOM, blank lines and final-newline convention.
+The marker takes the spool line's ending, using the preceding separator if the
+spool line ends at EOF. The protected writer verifies the edit before
+**Local file changes** reports it as inserted or moved. A read or write failure
+gives exit `2`.
 
 ## Installer hotfix name
 
@@ -348,10 +497,11 @@ Detailed reports include source lines and arguments: keep them in a folder you
 control. See [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the review and remaining
 limitations, including concurrent filesystem changes and large directory trees.
 
-Default exit codes: `0` both master-call checks pass and no reportable 0KB files
-are found; `1` any of these checks has findings;
-`2` the check is incomplete or failed. Allowed missing calls do not produce
-findings. The highest code wins for multiple hotfixes. In detailed mode,
+Default exit `0` means the master contains a JIRA marker and the file and call
+checks have no findings. A missing marker, prohibited direct call, reportable
+zero-byte file, or ordinary coverage finding gives exit `1`. An incomplete or
+failed check takes precedence with exit `2`. An allowed absence excuses only the
+missing file. The highest code wins for multiple hotfixes. In detailed mode,
 nested missing targets, repetitions, and cycles can also produce `1`.
 
 ## Verification

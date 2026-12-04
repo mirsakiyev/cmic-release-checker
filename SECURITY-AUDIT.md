@@ -71,9 +71,10 @@ them. Ordinary code after the last potential assignment does not block editing.
   collisions/ambiguous candidates, and stay in their direct target directories.
 - **Report safety.** Terminal escape/direction controls are displayed as
   `\uXXXX`. CSV data is quoted and formula-like values receive `text:` prefixes.
-  Structured fields cannot inject extra summary result lines. Detailed reports
-  can contain source text/arguments and inherit the report directory's access
-  controls; they are not automatically redacted.
+  Structured fields cannot inject extra summary result lines. The parser drops
+  external-command operands before creating references, including credentials
+  supplied to `HOST sqlplus`. Other reported script calls can include source
+  text and arguments. Reports inherit the report directory's access controls.
 - **External targets.** Calls outside a hotfix are recorded without reading or
   fetching their targets. Explicitly supplied UNC hotfix/report locations
   still use Windows network filesystem access with the current user's rights.

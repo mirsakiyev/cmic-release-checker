@@ -6,6 +6,7 @@ Hotfix Checker: static SQL*Plus reference auditing and hotfix file naming.
 No arguments starts the hotfix/master selection workflow. Supplied hotfixes and
 masters are paired by array position; relative master/working paths use the hotfix
 root. Reports and this utility must be outside every supplied hotfix.
+The selected SQL master is corrected to the folder ID before call analysis.
 The installer my $hotfix assignment is synchronized with the hotfix folder name.
 The five supported Perl/undeploy script filenames in sql are also synchronized.
 The documentation DOCX filename is synchronized, and zero-byte files are reported.
@@ -34,6 +35,97 @@ $ErrorActionPreference = 'Stop'
 $script:ExcludedExtensions = @('.ear', '.java', '.war', '.bc', '.zip',
     '.docx', '.wft', '.perl', '.pl', '.txt', '.cmd', '.sh', '.bat', '.undeploy', '.properties', '.jar', '.deploy', '.bundle')
 $script:ZeroByteIgnoredExtensions = @('.pl', '.perl', '.undeploy', '.txt')
+$script:ProhibitedScriptName = 'create_z_audit_columns_trap_delete.pb'
+$script:JiraCaseMarker = [regex]::new('JIRA[\p{Zs}\t]+HOTFIX[\p{Zs}\t]+CASE[\p{Zs}\t]+is[\p{Zs}\t]+BUILD-', 'IgnoreCase,CultureInvariant')
+$script:JiraMissingMessage = 'JIRA hotfix case is missing from the master script.'
+$script:JiraNoSpoolMessage = 'JIRA marker could not be inserted: no SPOOL OFF found in the master script'
+$script:IncompleteReferenceStatuses = @('Unresolved', 'Ambiguous', 'Unsupported')
+$script:ExternalCommandPattern = '^(?:HO(?:S(?:T)?)?(?=\s|$)|SQLPLUS(?:\.EXE)?(?=\s|$)|!)'
+$script:ExternalCommandNote = 'External command found in source; not executed by Hotfix Checker.'
+$script:VersionScriptName = [regex]::new(
+    ('\A(?:DA_(?:BI|CAM|CB|CF|ECMDEV|FCST|FIN|GCS1|GG|HCM|INFRA|JBJCPC|NTGRTN|PC|TOOL|WKF)-' +
+     '|(?:DAR|OWKF)_[A-Z][A-Z0-9]*-|(?:06|11|13|14|15|16|17|18|19|20|21|22|23|24|25))[0-9]+_[0-9]+[cs]?\.sql\z'),
+    'IgnoreCase,CultureInvariant')
+# Exact leaf names that can ship without a master call, grouped by module.
+$script:CoverageExemptBaseNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$script:CoverageExemptBaseNames.UnionWith([string[]](@'
+dbdefine_verify.sql
+dbdefine_verify_HF2.sql
+ai.con ai.syn ai.trg ai.dat ai.idx ai.pb ai.ps ai.tab ai.vw ai#.vw
+ap.idx ap.tab ap.vw ap#.vw ap.prd ap.rppd ap.trd
+ar.pb ar.ps ar.tab ar.trg ar#.vw ar.vw ar.prd ar.rppd ar.trd
+ba.idx
+bd.con bd.tab bd#.vw bd.vw
+bi.con bi.idx bi.pb bi.ps bi.syn bi.tab bi.trg bi#.vw bi.vw
+bp.idx bp.pb bp.ps bp.trg
+ci.con ci.idx ci.pb ci.ps ci.tab ci#.vw ci.vw ci.prd ci.rppd ci.trd
+cm.con cm.trg cm#.vw cm.vw cm.prd cm.rppd cm.trd
+dm.con dm.idx dm.pb dm.ps dm.tab dm.trg dm#.vw dm.vw dm.prd dm.rppd dm.trd
+ecm.con ecm.pb ecm.ps ecm.vw
+em.idx em.pb em.ps em.trg em#.vw em.vw em.prd em.rppd em.trd
+fa.con fa.pb fa.ps fa.tab fa.trg fa#.vw fa.vw fa.prd fa.rppd fa.trd
+gl.con gl.idx gl.trg gl#.vw gl.vw gl.prd gl.rppd gl.trd
+gt.con gt.pb gt.ps gt.tab gt.trg gt#.vw gt.vw gt.prd gt.rppd gt.trd
+hr.con hr.idx hr.tab hr.trg hr#.vw hr.vw hr.prd hr.rppd hr.trd
+img.con img.dat img.idx img.pb img.ps img.tab img.trg img#.vw img.vw img.prd img.rppd img.trd
+jb.con jb.dat jb.idx jb.pb jb.ps jb.tab jb#.vw jb.vw jb.prd jb.rppd jb.trd
+jc.pb jc.ps jc.trg jc#.vw jc.vw jc.prd jc.rppd jc.trd
+ms.con ms.dat ms.idx ms.pb ms.ps ms.tab ms.trg ms#.vw ms.vw ms.prd ms.rppd ms.trd
+om.con om.idx om.pb om.ps om.tab om.trg om#.vw om.vw om.prd om.rppd om.trd
+pc.con pc.pb pc.ps pc.tab pc.trg pc.vw pc.vwt
+mp.con mp.idx mp.tab mp.trg mp.vw
+pm.con pm.idx pm.pb pm.ps pm.tab pm.trg pm#.vw pm.vw pm.prd pm.rppd pm.trd
+po.con po.idx po.tab po.trg po#.vw po.vw po.prd po.rppd po.trd
+prm.con prm.idx prm.tab prm.trg prm.vw prm#.vw prm.prd prm.rppd prm.trd
+py.con py.idx py.pb py.ps py.tab py.trg py#.vw py.vw py.prd py.rppd py.trd
+rad.con rad.pb rad.ps rad#.vw rad.vw
+rp.con rp.idx rp.pb rp.ps rp.trg rp#.vw rp.vw rp.prd rp.rppd rp.trd
+rq.con rq.idx rq.tab rq.trg rq#.vw rq.vw rq.prd rq.rppd rq.trd
+rti.con rti.idx rti.pb rti.ps rti.tab rti.trg rti#.vw rti.vw rti.seq rti.prd rti.rppd rti.trd
+sc.con sc.pb sc.ps sc.tab sc.trg sc#.vw sc.vw sc.prd sc.rppd sc.trd
+sd.con sd.idx sd.pb sd.ps sd.tab sd.trg sd#.vw sd.vw sd.prd sd.rppd sd.trd
+sys.con sys.idx sys.pb sys.ps sys.tab sys.trg sys#.vw sys.vw
+tm.con tm.idx tm.pb tm.ps tm.trg tm#.vw tm.vw
+ue.pb ue.ps ue.tab ue.trg ue#.vw ue.vw
+wkf.con wkf.dat wkf.idx wkf.pb wkf.ps wkf.tab wkf.trg wkf#.vw wkf.vw wkf.prd wkf.rppd wkf.trd
+da.trg da.vw
+ap_rti.vw
+cm_rti.vw
+jc_rti.vw
+rti_rti.vw
+rti_uig.vw
+sc_rti.vw
+uig_rti.pb uig_rti.ps
+sa.con sa.pb sa.ps sa.trg sa.vw
+sys_uig.con sys_uig.cxt sys_uig.pb sys_uig.ps sys_uig.seq sys_uig.tab sys_uig.trg sys_uig.typ sys_uig.vw
+uig.con uig.pb uig.ps uig.trg uig.vw uig.prd uig.rppd uig.trd
+od.prd od.rppd od.trd
+rti_rfi.prd rti_rfi.rppd rti_rfi.trd
+trn.prd trn.rppd trn.trd
+wkf_uig.con wkf_uig.pb wkf_uig.ps wkf_uig.trg wkf_uig.typ wkf_uig.vw
+JSR_SYS.pb JSR_SYS.ps JSR_SYS.vw
+JSR_AP.pb JSR_AP.ps JSR_AP.vw
+JSR_AR.pb JSR_AR.ps JSR_AR.vw
+JSR_BA.pb JSR_BA.ps JSR_BA.vw
+JSR_CI.pb JSR_CI.ps JSR_CI.vw
+JSR_CM.pb JSR_CM.ps JSR_CM.vw
+JSR_EM.pb JSR_EM.ps JSR_EM.vw
+JSR_GL.pb JSR_GL.ps JSR_GL.vw
+JSR_FA.pb JSR_FA.ps JSR_FA.vw
+JSR_HR.pb JSR_HR.ps JSR_HR.vw
+JSR_JB.pb JSR_JB.ps JSR_JB.vw
+JSR_JC.pb JSR_JC.ps JSR_JC.vw
+JSR_MS.pb JSR_MS.ps JSR_MS.vw
+JSR_OM.pb JSR_OM.ps JSR_OM.vw
+JSR_PM.pb JSR_PM.ps JSR_PM.vw
+JSR_PO.pb JSR_PO.ps JSR_PO.vw
+JSR_PRM.pb JSR_PRM.ps JSR_PRM.vw
+JSR_PY.pb JSR_PY.ps JSR_PY.vw
+JSR_SC.pb JSR_SC.ps JSR_SC.vw
+JSR_WKF.pb JSR_WKF.ps JSR_WKF.vw
+JSR_SD.pb JSR_SD.ps JSR_SD.vw
+'@ -split '\s+'))
+
 # These master-call targets may be absent from the hotfix. Keep this list separate
 # from coverage exclusions: if a listed file is supplied, it is still checked.
 # Match whole filenames ignoring case, after the default .sql suffix is applied.
@@ -138,22 +230,36 @@ foreach ($allowedTarget in $script:AllowedMissingCallTargets) {
     $script:AllowedMissingCallNames[$name] = $true
 }
 $script:ReportAudits = @()
-$script:FreeTextCommandPattern = '^\s*(?i:REM(?:A(?:R(?:K)?)?)?|PRO(?:M(?:P(?:T)?)?)?|PAU(?:S(?:E)?)?|SPO(?:O(?:L)?)?|DEF(?:I(?:N(?:E)?)?)?|UNDEF\w*|ACC(?:E(?:P(?:T)?)?)?|COL(?:U(?:M(?:N)?)?)?|TTI\w*|BTI\w*)(?:\s|$)'
+$script:FreeTextCommands = 'REM(?:A(?:R(?:K)?)?)?|PRO(?:M(?:P(?:T)?)?)?|PAU(?:S(?:E)?)?|SPO(?:O(?:L)?)?|DEF(?:I(?:N(?:E)?)?)?|UNDEF\w*|ACC(?:E(?:P(?:T)?)?)?|COL(?:U(?:M(?:N)?)?)?|TTI\w*|BTI\w*'
+$script:FreeTextCommandPattern = '^\s*(?i:' + $script:FreeTextCommands + ')(?:\s|$)'
 
 function New-PathMap { return [Collections.Hashtable]::new([StringComparer]::OrdinalIgnoreCase) }
 function Test-SamePath([string]$Left, [string]$Right) { return [string]::Equals($Left, $Right, [StringComparison]::OrdinalIgnoreCase) }
+
+function Test-CoverageExemptName([string]$Name) {
+    if ($script:CoverageExemptBaseNames.Contains($Name) -or $script:VersionScriptName.IsMatch($Name) -or
+        (Test-SamePath $Name $script:ProhibitedScriptName)) { return $true }
+    foreach ($prefix in @('DAR_', 'OWKF_')) {
+        if ($Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            return $script:CoverageExemptBaseNames.Contains($Name.Substring($prefix.Length))
+        }
+    }
+    return $false
+}
 
 function ConvertTo-SafeText([string]$Text, [switch]$Multiline) {
     $pattern = if ($Multiline) { '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\p{Cf}\u2028\u2029]' } else { '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]' }
     return [regex]::Replace($Text, $pattern, { param($m) '\u{0:X4}' -f [int]$m.Value[0] })
 }
-function Write-Console([string]$Message) { Write-Host (ConvertTo-SafeText $Message -Multiline) }
-
-function Get-SectionBanner([string]$Title) {
-    $text = ConvertTo-SafeText $Title
-    $width = [Math]::Max(83, $text.Length + 5)
-    $border = '*' * $width
-    return (@($border, ('*  ' + $text.PadRight($width - 4) + '*'), $border) -join [Environment]::NewLine)
+function Write-Console([string]$Message, [string]$Color, [string]$Label) {
+    $text = ConvertTo-SafeText $Message -Multiline
+    if ($Label) { $Label = ConvertTo-SafeText $Label -Multiline }
+    if (-not $Color -or [Console]::IsOutputRedirected) {
+        Write-Host ($Label + $text)
+    } elseif ($Label) {
+        Write-Host $Label -ForegroundColor $Color -NoNewline
+        Write-Host $text
+    } else { Write-Host $text -ForegroundColor $Color }
 }
 
 function Update-AuditProgress($Audit, [string]$Message, [switch]$Force) {
@@ -236,10 +342,10 @@ function Read-ScriptBytes([string]$Path) {
     } finally { $stream.Dispose() }
 }
 
-function Get-HotfixName([string]$Root) {
+function Get-HotfixName([string]$Root, [switch]$SkipLookup) {
     # Get-Item.Name can echo the caller's casing on Windows. The filesystem
     # handle resolves the stored name, including callers using an 8.3 alias.
-    $path = if (Test-Path -LiteralPath $Root -PathType Container) { Get-PhysicalPath $Root } else { $Root }
+    $path = if (-not $SkipLookup -and (Test-Path -LiteralPath $Root -PathType Container)) { Get-PhysicalPath $Root } else { $Root }
     $name = ($path.TrimEnd('\', '/') -split '[\\/]')[-1]
     if (-not $name) { return 'InvalidHotfix' }
     return $name
@@ -332,7 +438,7 @@ function Get-InstallerHotfixAssignment([string]$Text) {
     return $active[0]
 }
 
-function Test-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+function Test-ScriptBytes([IO.Stream]$Stream, [byte[]]$Bytes) {
     if ($Stream.Length -ne $Bytes.Length) { return $false }
     $hasher = [Security.Cryptography.SHA256]::Create()
     try {
@@ -342,100 +448,76 @@ function Test-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
     } finally { $hasher.Dispose() }
 }
 
-function Write-InstallerBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
+function Write-ScriptBytes([IO.FileStream]$Stream, [byte[]]$Bytes) {
     $Stream.Position = 0
     $Stream.Write($Bytes, 0, $Bytes.Length)
     $Stream.SetLength($Bytes.Length)
     $Stream.Flush($true)
 }
 
-function Update-HotfixInstallerAttempt($Audit) {
-    $path = Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'
+function Write-ProtectedHotfixFile($Audit, [string]$Path, [string]$Kind, [byte[]]$Bytes, [byte[]]$Replacement) {
     $stream = $null; $recovery = $null; $backup = ''; $backupCreated = $false
-    $writeStarted = $false; $keepBackup = $false
-    $Audit.InstallerNote = ''; $Audit.InstallerCanRetry = $true
+    $keepBackup = $false
+    $writeState = 'Original'
     try {
-        Assert-NoPathLinks $path
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $Audit.InstallerStatus = 'Missing'; return }
-        $bytes = Read-ScriptBytes $path
-        $codePage = 65001; $offset = 0
-        foreach ($bom in @(@('FF-FE-00-00', 12000, 4), @('00-00-FE-FF', 12001, 4),
-            @('EF-BB-BF', 65001, 3), @('FF-FE', 1200, 2), @('FE-FF', 1201, 2))) {
-            if ($bytes.Length -ge $bom[2] -and [BitConverter]::ToString($bytes, 0, $bom[2]) -eq $bom[0]) {
-                $codePage = $bom[1]; $offset = $bom[2]; break
-            }
-        }
-        $encoding = [Text.Encoding]::GetEncoding($codePage, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
-        try { $text = $encoding.GetString($bytes, $offset, $bytes.Length - $offset) }
-        catch [Text.DecoderFallbackException] {
-            if ($offset) { throw }
-            $encoding = [Text.Encoding]::GetEncoding(1252, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
-            $text = $encoding.GetString($bytes)
-        }
-        if ($text.IndexOf([char]0) -ge 0) { throw 'Binary/NUL content is not a supported installer text file.' }
-        $assignment = Get-InstallerHotfixAssignment $text
-        $value = $assignment.Groups['value']; $quote = $assignment.Groups['quote'].Value
-        $name = (Get-HotfixName $Audit.Root).Replace('\', '\\').Replace($quote, ('\' + $quote))
-        if ($quote -eq '"') { $name = $name.Replace('$', '\$').Replace('@', '\@') }
-        if ([string]::Equals($value.Value, $name, [StringComparison]::Ordinal)) { $Audit.InstallerStatus = 'AlreadyMatches'; return }
-        $updated = $text.Substring(0, $value.Index) + $name + $text.Substring($value.Index + $value.Length)
-        [byte[]]$prefix = if ($offset) { $bytes[0..($offset - 1)] } else { @() }
-        [byte[]]$replacement = $prefix + $encoding.GetBytes($updated)
         Assert-NoPathLinks $path
         $item = Get-Item -LiteralPath $path -Force
         $linkType = $item.PSObject.Properties['LinkType']
-        if ($null -ne $linkType -and $linkType.Value -eq 'HardLink') { throw 'Installer has multiple hardlinks; refusing to modify another file through an alias.' }
+        if ($null -ne $linkType -and $linkType.Value -eq 'HardLink') { throw "$Kind has multiple hardlinks; refusing to modify another file through an alias." }
         # Open the existing file without truncation and deny all other handles.
         # Writing through this handle avoids ReplaceFile's delete/ACL-merge
         # permissions on network shares and creates no siblings in the hotfix.
         $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
         Assert-NoPathLinks $path
-        if (-not (Test-InstallerBytes $stream $bytes)) { throw 'Installer changed while preparing the update.' }
-        $recoveryRoot = Get-NormalPath $Audit.InstallerRecoveryDirectory
+        if (-not (Test-ScriptBytes $stream $bytes)) {
+            $failure = [IO.IOException]::new("$Kind changed while preparing the update.")
+            $failure.Data['SourceChanged'] = $true
+            throw $failure
+        }
+        $recoveryRoot = Get-NormalPath $Audit.RecoveryDirectory
         Assert-ReportLocation $recoveryRoot
-        if (Test-LocationInRoot $recoveryRoot $Audit.Root) { throw 'Installer recovery directory must be outside the hotfix.' }
+        if (Test-LocationInRoot $recoveryRoot $Audit.Root) { throw "The $Kind recovery directory must be outside the hotfix." }
         if (-not (Test-Path -LiteralPath $recoveryRoot -PathType Container)) {
             [void](New-Item -ItemType Directory -Path $recoveryRoot -Force)
         }
         Assert-ReportLocation $recoveryRoot
-        $backup = Join-Path $recoveryRoot ('installer-original-' + [guid]::NewGuid().ToString('N') + '.bak')
+        $backup = Join-Path $recoveryRoot ($Kind + '-original-' + [guid]::NewGuid().ToString('N') + '.bak')
         Assert-ReportLocation $backup
         $recovery = [IO.File]::Open($backup, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
         $backupCreated = $true
         $recovery.Write($bytes, 0, $bytes.Length)
         $recovery.Flush($true)
-        if (-not (Test-InstallerBytes $recovery $bytes)) { throw 'The installer recovery copy could not be verified; no update was attempted.' }
+        if (-not (Test-ScriptBytes $recovery $bytes)) { throw "The $Kind recovery copy could not be verified; no update was attempted." }
         $recovery.Dispose(); $recovery = $null
         $originalTime = $item.LastWriteTimeUtc
         try {
-            $writeStarted = $true; $keepBackup = $true
-            Write-InstallerBytes $stream $replacement
-            if (-not (Test-InstallerBytes $stream $replacement)) { throw 'Installer update verification failed.' }
+            $keepBackup = $true
+            $writeState = 'Unverified'
+            Write-ScriptBytes $stream $replacement
+            if (-not (Test-ScriptBytes $stream $replacement)) { throw "$Kind update verification failed." }
+            $writeState = 'Updated'
             $keepBackup = $false
         } catch {
             $writeFailure = $_.Exception.Message
             try {
-                Write-InstallerBytes $stream $bytes
-                if (-not (Test-InstallerBytes $stream $bytes)) { throw 'Restored installer verification failed.' }
+                Write-ScriptBytes $stream $bytes
+                if (-not (Test-ScriptBytes $stream $bytes)) { throw "Restored $Kind verification failed." }
+                $writeState = 'Restored'
                 $keepBackup = $false
             } catch {
-                $Audit.InstallerCanRetry = $false
-                throw ($writeFailure + ' Original restoration also failed: ' + $_.Exception.Message +
+                $failure = [IO.IOException]::new("$writeFailure Original restoration also failed: " + $_.Exception.Message +
                     ' Restore the original from the recovery copy outside the hotfix before retrying: ' + $backup)
+                $failure.Data['ManualRecovery'] = $true
+                throw $failure
             }
             # Close the exclusive handle before restoring the timestamp.
             $stream.Dispose(); $stream = $null
             [IO.File]::SetLastWriteTimeUtc($path, $originalTime)
-            throw ($writeFailure + ' The original installer was restored and verified.')
+            throw ($writeFailure + " The original $Kind was restored and verified.")
         }
-        $Audit.InstallerStatus = 'Updated'
-        $Audit.InstallerNote = 'Installer updated: v12hotfixinstall\v12hotfixinstall.pl now uses hotfix "' + (Get-HotfixName $Audit.Root) + '".'
     } catch {
-        $Audit.InstallerStatus = 'Failed'
-        $Audit.InstallerNote = 'Installer update failed: ' + $_.Exception.Message
-        if (-not $writeStarted) {
-            $Audit.InstallerNote += ' No installer bytes were written. Check that the file is writable and close any editor, installer, or other process holding it open.'
-        }
+        $_.Exception.Data['WriteState'] = $writeState
+        throw
     } finally {
         if ($stream) { $stream.Dispose() }
         if ($recovery) { $recovery.Dispose() }
@@ -444,17 +526,320 @@ function Update-HotfixInstallerAttempt($Audit) {
                 Assert-ReportLocation $backup
                 [IO.File]::Delete($backup)
             } catch {
-                $Audit.InstallerStatus = 'Failed'; $Audit.InstallerCanRetry = $false
-                $Audit.InstallerNote += ' Recovery copy cleanup failed outside the hotfix: ' + $backup + '. ' + $_.Exception.Message
+                $failure = [IO.IOException]::new("Recovery copy cleanup failed outside the hotfix: $backup. " + $_.Exception.Message)
+                $failure.Data['ManualRecovery'] = $true
+                $failure.Data['WriteState'] = $writeState
+                throw $failure
             }
         }
     }
 }
 
+function ConvertFrom-ScriptBytes([byte[]]$Bytes, [string]$Mode, [string]$Path, $Audit) {
+    $codePage = @{ Auto = 65001; UTF8 = 65001; Default = [Text.Encoding]::Default.CodePage; Windows1252 = 1252; Unicode = 1200; BigEndianUnicode = 1201 }[$Mode]
+    $offset = 0
+    foreach ($bom in @(@('FF-FE-00-00', 12000, 4), @('00-00-FE-FF', 12001, 4),
+        @('EF-BB-BF', 65001, 3), @('FF-FE', 1200, 2), @('FE-FF', 1201, 2))) {
+        if ($bytes.Length -ge $bom[2] -and [BitConverter]::ToString($bytes, 0, $bom[2]) -eq $bom[0]) {
+            $codePage = $bom[1]; $offset = $bom[2]; break
+        }
+    }
+    $encoding = [Text.Encoding]::GetEncoding($codePage, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+    try { $text = $encoding.GetString($bytes, $offset, $bytes.Length - $offset) }
+    catch {
+        $decodeError = $_.Exception.GetBaseException()
+        if ($decodeError -isnot [Text.DecoderFallbackException]) { throw }
+        if ($offset -eq 0 -and $Mode -eq 'Auto') {
+            $encoding = [Text.Encoding]::GetEncoding(1252, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
+            $text = $encoding.GetString($bytes, 0, $bytes.Length)
+            if ($Audit -and -not $Audit.EncodingFallbacks.Contains($Path)) {
+                $Audit.EncodingFallbacks[$Path] = 'Windows1252'
+                Update-AuditProgress $Audit ('Reading as Windows1252 after invalid UTF-8: ' + $Path) -Force
+            }
+        } else {
+            $message = 'Encoding error (' + $encoding.WebName + '): ' + $decodeError.Message
+            if ($offset -eq 0 -and $codePage -eq 65001) {
+                $message += ' If this is a legacy Windows ANSI script, rerun Hotfix-Checker.bat -ScriptEncoding Default; use -ScriptEncoding Windows1252 for a known Western Windows-1252 file. No encoding was guessed and no source was changed.'
+            } else { $message += ' Check the file encoding; a Unicode BOM overrides -ScriptEncoding.' }
+            throw $message
+        }
+    }
+    if ($text.IndexOf([char]0) -ge 0) { throw 'Binary/NUL content is not a supported SQL*Plus text script.' }
+    return [pscustomobject]@{ Text = $text; Encoding = $encoding; BomLength = $offset }
+}
+
+function ConvertTo-ScriptBytes($Source, [byte[]]$Original, [string]$Text) {
+    $offset = $Source.BomLength
+    # Legacy code pages can have multiple byte sequences for the same text.
+    # Refuse a lossy round trip before opening either file for writing.
+    if ($Source.Encoding.CodePage -notin @(65001, 1200, 1201, 12000, 12001)) {
+        $stream = [IO.MemoryStream]::new($Original, $offset, $Original.Length - $offset, $false)
+        try {
+            if (-not (Test-ScriptBytes $stream ($Source.Encoding.GetBytes($Source.Text)))) {
+                throw 'Cannot preserve the original bytes in this encoding.'
+            }
+        } finally { $stream.Dispose() }
+    }
+    $body = $Source.Encoding.GetBytes($Text)
+    [byte[]]$result = New-Object byte[] ($offset + $body.Length)
+    [Array]::Copy($Original, $result, $offset)
+    [Array]::Copy($body, 0, $result, $offset, $body.Length)
+    return ,$result
+}
+
+function Update-HotfixInstallerAttempt($Audit) {
+    $path = Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'
+    $Audit.InstallerNote = ''; $Audit.InstallerCanRetry = $true
+    try {
+        Assert-NoPathLinks $path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $Audit.InstallerStatus = 'Missing'; return }
+        $bytes = Read-ScriptBytes $path
+        $source = ConvertFrom-ScriptBytes $bytes 'Auto' $path $null
+        $text = $source.Text
+        $assignment = Get-InstallerHotfixAssignment $text
+        $value = $assignment.Groups['value']; $quote = $assignment.Groups['quote'].Value
+        $name = (Get-HotfixName $Audit.Root).Replace('\', '\\').Replace($quote, ('\' + $quote))
+        if ($quote -eq '"') { $name = $name.Replace('$', '\$').Replace('@', '\@') }
+        if ([string]::Equals($value.Value, $name, [StringComparison]::Ordinal)) { $Audit.InstallerStatus = 'AlreadyMatches'; return }
+        $updated = $text.Substring(0, $value.Index) + $name + $text.Substring($value.Index + $value.Length)
+        $replacement = ConvertTo-ScriptBytes $source $bytes $updated
+        Write-ProtectedHotfixFile $Audit $path 'installer' $bytes $replacement
+        $Audit.InstallerStatus = 'Updated'
+        $Audit.InstallerNote = 'Installer updated: v12hotfixinstall\v12hotfixinstall.pl now uses hotfix "' + (Get-HotfixName $Audit.Root) + '".'
+    } catch {
+        $Audit.InstallerStatus = 'Failed'
+        $Audit.InstallerNote = 'Installer update failed: ' + $_.Exception.Message
+        $Audit.InstallerCanRetry = -not $_.Exception.Data.Contains('ManualRecovery')
+        if ($_.Exception.Data['WriteState'] -in @($null, 'Original')) {
+            $Audit.InstallerNote += ' No installer bytes were written. Check that the file is writable and close any editor, installer, or other process holding it open.'
+        }
+    }
+}
+
+function Get-MasterEditSites([string]$Text, [string]$Build) {
+    # Keep character offsets while hiding comments, literals and SQL*Plus commands.
+    # A marker for each ordinary string lets the SET parser retrieve its exact span.
+    $sql = [Text.StringBuilder]::new($Text.Length)
+    $cursor = 0
+    $strings = @{}
+    $banners = [Collections.Generic.List[object]]::new()
+    $commands = $script:FreeTextCommands + '|STA(?:R(?:T)?)?|CONN(?:ECT)?|EXEC(?:UTE)?(?![ \t]+IMMEDIATE\b)|HOST|WHENEVER|SHOW|SET[ \t]+(?:SQLPROMPT|PAUSE)'
+    $commandLine = '(?:(?<![^\r\n])|(?<=\*/))[ \t]*(?:(?:' + $commands + ')(?=[ \t]|\r|\n|\z)|@@?|!)[^\r\n]*'
+    $lex = [regex]('(?i)' + $commandLine + '|--[^\r\n]*|/\*|(?<![\w$#])n?q''(?<delimiter>[^\s''])|[''"]')
+    for ($m = $lex.Match($Text); $m.Success; $m = $lex.Match($Text, $end)) {
+        $start = $m.Index
+        $end = $start + $m.Length
+        $marker = ' '
+        if ($m.Value -eq '/*') {
+            $close = $Text.IndexOf('*/', $end, [StringComparison]::Ordinal)
+            if ($close -lt 0) { throw 'Unterminated SQL block comment.' }
+            $end = $close + 2
+        } elseif ($m.Groups['delimiter'].Success) {
+            $delimiter = $m.Groups['delimiter'].Value
+            $pairs = @{ '[' = ']'; '{' = '}'; '(' = ')'; '<' = '>' }
+            if ($pairs.ContainsKey($delimiter)) { $delimiter = $pairs[$delimiter] }
+            $close = $Text.IndexOf($delimiter + "'", $end, [StringComparison]::Ordinal)
+            if ($close -lt 0) { throw 'Unterminated Oracle alternative quote.' }
+            $end = $close + 2
+            $marker = '?'
+        } elseif ($m.Value -in @("'", '"')) {
+            do {
+                $close = $Text.IndexOf($m.Value, $end, [StringComparison]::Ordinal)
+                if ($close -lt 0) { throw 'Unterminated SQL literal or quoted identifier.' }
+                $end = $close + 1
+                if ($end -eq $Text.Length -or $Text[$end] -cne $m.Value) { break }
+                $end++ # doubled quote
+            } while ($true)
+            $marker = '?'
+            if ($m.Value -eq "'") { $strings[$start] = $end - $start }
+            else {
+                # Preserve only the quoted identifiers relevant to this UPDATE.
+                $name = $Text.Substring($start + 1, $end - $start - 2)
+                if ($name -cin @('DA', 'SYSOPT', 'SYS_CUSTOM_HOTFIX_CODE')) { $marker = $name }
+            }
+        } elseif ($m.Value -match '^[ \t]*PRO(?:M(?:P(?:T)?)?)?\b') {
+            $banner = [regex]::Match($m.Value, '(?i)^[ \t]*PRO(?:M(?:P(?:T)?)?)?[ \t]+(?:(?:[*#|:=+<>/-]|CMiC\b|Release\b|V[0-9]).*?)?\bUIG[ \t]+HOT[ \t]+FIX[ \t]+(?<build>01)(?![\w-])(?<pad> *)')
+            if ($banner.Success -and $Build -cne '01') {
+                $digits = $banner.Groups['build']
+                $padding = $banner.Groups['pad'].Length
+                # Preserve the next printing column when the padding can absorb the change.
+                $spaces = if ($padding) { ' ' * [Math]::Max(1, $padding + 2 - $Build.Length) } else { '' }
+                $banners.Add(@{ Index = $start + $digits.Index; Length = 2 + $padding; Value = $Build + $spaces })
+            }
+        }
+        [void]$sql.Append($Text, $cursor, $start - $cursor).Append($marker).Append([char]32, $end - $start - $marker.Length)
+        $cursor = $end
+    }
+
+    $masked = $sql.Append($Text, $cursor, $Text.Length - $cursor).ToString()
+    $updates = [regex]'(?i)(?<![\w$#.])UPDATE\s+da\s*\.\s*sysopt\s+(?:[a-z][\w$#]*\s+)?SET(?![\w$#])'
+    $separators = [regex]'(?i)[(),;]|(?<![\w$#])(?:WHERE|RETURNING|RETURN|LOG\s+ERRORS)(?![\w$#])|(?<![^\r\n])[ \t]*/[ \t]*(?=[\r\n]|\z)|\z'
+    $assignment = $null
+    foreach ($update in $updates.Matches($masked)) {
+        $itemStart = $update.Index + $update.Length
+        $depth = 0
+        for ($sep = $separators.Match($masked, $itemStart); $sep.Success; $sep = $sep.NextMatch()) {
+            if ($sep.Value -eq '(') { $depth++; continue }
+            if ($sep.Value -eq ')') {
+                $depth--
+                if ($depth -lt 0) { throw 'Unbalanced UPDATE da.sysopt SET list.' }
+                continue
+            }
+            if ($depth -and $sep.Value -notin @(';','')) { continue }
+            if ($depth) { throw 'Unbalanced UPDATE da.sysopt SET list.' }
+            $item = $masked.Substring($itemStart, $sep.Index - $itemStart)
+            $lhs = ($item -split '=', 2)[0]
+            if ($lhs -match '(?i)(?<![\w$#])SYS_CUSTOM_HOTFIX_CODE(?![\w$#])') {
+                $literal = [regex]::Match($item, '(?i)^\s*SYS_CUSTOM_HOTFIX_CODE\s*=\s*(?<literal>\?)\s*$')
+                $index = $itemStart + $literal.Groups['literal'].Index
+                if (-not $literal.Success -or -not $strings.ContainsKey($index)) {
+                    throw 'Expected a single quoted literal assigned to SYS_CUSTOM_HOTFIX_CODE.'
+                }
+                if ($assignment) { throw 'Multiple active SYS_CUSTOM_HOTFIX_CODE assignments in UPDATE da.sysopt.' }
+                $assignment = @{ Index = $index + 1; Length = $strings[$index] - 2 }
+            }
+            if ($sep.Value -ne ',') { break }
+            $itemStart = $sep.Index + 1
+        }
+    }
+    if (-not $assignment) { throw 'Missing active SYS_CUSTOM_HOTFIX_CODE literal assignment in UPDATE da.sysopt SET.' }
+    return @{ Assignment = $assignment; Banners = $banners }
+}
+
+function Update-MasterHotfixId($Audit) {
+    $target = Get-HotfixName $Audit.Root
+    $count = 0
+    $bannerChanged = $false
+    $assignmentChanged = $false
+    try {
+        $identity = [regex]::Match($target, '(?i)\A(?<prefix>V[0-9]+-(?:[0-9][a-z0-9]*-)+HF-(?:[a-z0-9]+-)+)(?<build>[0-9]+)\z')
+        if (-not $identity.Success) { throw 'Cannot identify the final hotfix build in the folder name.' }
+        if (-not (Test-SamePath ([IO.Path]::GetFileNameWithoutExtension($Audit.Master)) $target)) {
+            throw 'Selected master filename does not match the hotfix folder name.'
+        }
+        $build = $identity.Groups['build'].Value
+        $compiler = $identity.Groups['prefix'].Value + '01'
+        $bytes = Read-ScriptBytes $Audit.Master
+        $source = ConvertFrom-ScriptBytes $bytes $ScriptEncoding $Audit.Master $null
+        $sites = Get-MasterEditSites $source.Text $build
+        $bannerChanged = $sites.Banners.Count -gt 0
+        $assignment = $sites.Assignment
+        $assignmentChanged = $source.Text.Substring($assignment.Index, $assignment.Length) -cne $target
+        $edits = [Collections.Generic.List[object]]::new()
+        if ($assignmentChanged) {
+            $assignment.Value = $target
+            $edits.Add($assignment)
+        }
+        foreach ($banner in $sites.Banners) { $edits.Add($banner) }
+        $ids = [regex]::new(('(?<![\w$#-])' + [regex]::Escape($compiler) + '(?![\w$#-])'), 'IgnoreCase,CultureInvariant')
+        foreach ($id in $ids.Matches($source.Text)) {
+            if ($id.Value -ceq $target) { continue }
+            $count++
+            # The assignment edit replaces its entire previous value, including any compiler ID.
+            if ($assignmentChanged -and $id.Index -ge $assignment.Index -and $id.Index -lt ($assignment.Index + $assignment.Length)) { continue }
+            $edits.Add(@{ Index = $id.Index; Length = $id.Length; Value = $target })
+        }
+        if ($edits.Count) {
+            $result = [Text.StringBuilder]::new()
+            $cursor = 0
+            foreach ($edit in ($edits | Sort-Object { $_.Index })) {
+                [void]$result.Append($source.Text, $cursor, $edit.Index - $cursor).Append($edit.Value)
+                $cursor = $edit.Index + $edit.Length
+            }
+            [void]$result.Append($source.Text, $cursor, $source.Text.Length - $cursor)
+            $replacement = ConvertTo-ScriptBytes $source $bytes $result.ToString()
+            Write-ProtectedHotfixFile $Audit $Audit.Master 'master' $bytes $replacement
+        }
+    } catch {
+        $Audit.MasterCorrectionFailed = $true
+        $Audit.MasterWriteUnverified = $_.Exception.Data['WriteState'] -eq 'Unverified'
+        $Audit.MasterCorrectionNote = 'Master SQL: ' + $_.Exception.Message
+        if ($_.Exception.Data['WriteState'] -ne 'Updated') { return }
+    }
+    if ($count) {
+        $unit = if ($count -eq 1) { 'reference' } else { 'references' }
+        $Audit.MasterChanges.Add("Master SQL: updated $count hotfix ID $unit")
+    }
+    if ($bannerChanged) { $Audit.MasterChanges.Add("UIG HOT FIX: 01 $([char]0x2192) $build") }
+    if ($assignmentChanged) { $Audit.MasterChanges.Add("SYS_CUSTOM_HOTFIX_CODE: set to $target") }
+}
+
+function Read-JiraBuildNumber($Audit) {
+    Write-Console ('Hotfix: ' + (Get-HotfixName $Audit.Root))
+    Write-Console $script:JiraMissingMessage 'Yellow'
+    while ($true) {
+        Write-Console 'Enter the JIRA build number (e.g. 12312 or BUILD-12312), or press Enter to skip:'
+        $answer = Read-Host
+        if ([string]::IsNullOrWhiteSpace($answer)) { return }
+        if ($answer.Trim() -imatch '\A(?:BUILD-)?([0-9]+)\z') { return ('BUILD-' + $Matches[1]) }
+        Write-Console 'Use digits alone or BUILD- followed by digits.'
+    }
+}
+
+function Update-MasterJiraCase($Audit) {
+    $answer = ''
+    $prompted = $false
+    $attempt = 0
+    try {
+        while ($true) {
+            $snapshot = @{ SpoolLine = -1; LegacyLine = -1 }
+            $parsed = Read-Script $Audit.Master $Audit $snapshot
+            $Audit.Cache[$Audit.Master] = $parsed
+            $Audit.JiraFinding = ''
+            if (-not $parsed.ReadSucceeded) { return }
+            if ($snapshot.Missing) {
+                if ($snapshot.SpoolLine -lt 0) { $Audit.JiraFinding = $script:JiraNoSpoolMessage; return }
+                $Audit.JiraFinding = $script:JiraMissingMessage
+                if (-not $Audit.Interactive) { return }
+                if (-not $prompted) {
+                    $prompted = $true
+                    $answer = Read-JiraBuildNumber $Audit
+                    continue # Recheck the file and insertion point after waiting for input.
+                }
+                if (-not $answer) { return }
+                $jiraId = $answer
+                $change = "Inserted JIRA hotfix case $jiraId before the last SPOOL OFF"
+            } else {
+                if ($snapshot.SpoolLine -lt 0 -or $snapshot.LegacyLine -le $snapshot.SpoolLine) { return }
+                $jiraId = $snapshot.LegacyId
+                $change = "Moved existing JIRA hotfix case $jiraId before the last SPOOL OFF"
+            }
+
+            # Even indexes are physical lines; odd indexes are their original terminators.
+            $parts = [regex]::Split($snapshot.Source.Text, '(\r\n|[\r\n])')
+            $at = 2 * $snapshot.SpoolLine
+            $newline = if ($at + 1 -lt $parts.Length) { $parts[$at + 1] }
+                elseif ($at -gt 0) { $parts[$at - 1] } else { [Environment]::NewLine }
+            if ($snapshot.LegacyLine -ge 0) {
+                $old = 2 * $snapshot.LegacyLine
+                $parts[$old] = ''
+                # An unterminated EOF marker owns the separator the old writer inserted before it.
+                if ($old + 1 -lt $parts.Length) { $parts[$old + 1] = '' } else { $parts[$old - 1] = '' }
+            }
+            $parts[$at] = "PROMPT JIRA HOTFIX CASE is $jiraId" + $newline + $parts[$at]
+            $replacement = ConvertTo-ScriptBytes $snapshot.Source $snapshot.Bytes ($parts -join '')
+            $Audit.Cache.Remove($Audit.Master) # Reparse persisted content and its source line numbers.
+            $attempt++
+            try {
+                Write-ProtectedHotfixFile $Audit $Audit.Master 'master' $snapshot.Bytes $replacement
+                break
+            } catch {
+                if ($_.Exception.Data['SourceChanged'] -and $attempt -lt 3) { continue }
+                throw
+            }
+        }
+    } catch {
+        Add-Issue $Audit ('JIRA hotfix case: ' + $_.Exception.Message) $Audit.Master
+        if ($_.Exception.Data['WriteState'] -ne 'Updated') { return }
+    }
+    $Audit.JiraFinding = ''
+    $Audit.MasterChanges.Add($change)
+}
+
 function Update-HotfixInstaller($Audit) {
     do {
         Update-HotfixInstallerAttempt $Audit
-        if ($Audit.InstallerStatus -ne 'Failed' -or -not $Audit.PromptInstallerRetry -or -not $Audit.InstallerCanRetry) { break }
+        if ($Audit.InstallerStatus -ne 'Failed' -or -not $Audit.Interactive -or -not $Audit.InstallerCanRetry) { break }
         Write-Console $Audit.InstallerNote
         Write-Console ('Installer: ' + (Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'))
         while ($true) {
@@ -632,6 +1017,7 @@ function Get-Inventory($Audit) {
                     FullPath = $item.FullName; RelativePath = (Get-RelativePath $item.FullName $Audit.Root)
                     Name = $item.Name; Extension = $item.Extension.ToLowerInvariant()
                     Excluded = ($script:ExcludedExtensions -contains $item.Extension)
+                    ExcludedFromCoverageByName = (Test-CoverageExemptName $item.Name)
                     IsLink = $isLink; Length = $length
                 }
                 [void]$Audit.Files.Add($file)
@@ -689,6 +1075,10 @@ function Get-CodeLine([string]$Line, $State) {
             # These SQL*Plus commands contain free text, not SQL string literals.
             if ($rest -match $script:FreeTextCommandPattern) {
                 return [pscustomobject]@{ Text = ''; StartedInLiteral = $startedInLiteral }
+            }
+            # Shell arguments can contain quotes and comment markers unrelated to SQL.
+            if ($rest -match $script:ExternalCommandPattern) {
+                return [pscustomobject]@{ Text = $rest; StartedInLiteral = $false }
             }
             # SQL*Plus control-command arguments are not multiline SQL literals.
             # Keep SET text for settings analysis without letting prompt/password
@@ -748,7 +1138,7 @@ function Read-Target([string]$Operand) {
     return @{ Target = $t; Arguments = $argsText; Error = '' }
 }
 
-function Read-Script([string]$Path, $Audit = $null) {
+function Read-Script([string]$Path, $Audit = $null, [hashtable]$MasterSnapshot = $null) {
     $calls = New-Object System.Collections.ArrayList
     $issues = New-Object System.Collections.ArrayList
     $suffixUnknown = $false; $syntaxUnknown = $false; $readSucceeded = $false; $errorLine = 0
@@ -758,61 +1148,68 @@ function Read-Script([string]$Path, $Audit = $null) {
         # Decode the complete byte array: .NET Framework StreamReader can drop
         # an incomplete UTF-8 sequence at EOF without flushing its decoder.
         $bytes = Read-ScriptBytes $Path
-        $codePage = @{ Auto = 65001; UTF8 = 65001; Default = [Text.Encoding]::Default.CodePage; Windows1252 = 1252; Unicode = 1200; BigEndianUnicode = 1201 }[$ScriptEncoding]
-        $offset = 0
-        foreach ($bom in @(@('FF-FE-00-00', 12000, 4), @('00-00-FE-FF', 12001, 4),
-            @('EF-BB-BF', 65001, 3), @('FF-FE', 1200, 2), @('FE-FF', 1201, 2))) {
-            if ($bytes.Length -ge $bom[2] -and [BitConverter]::ToString($bytes, 0, $bom[2]) -eq $bom[0]) {
-                $codePage = $bom[1]; $offset = $bom[2]; break
-            }
-        }
-        $encoding = [Text.Encoding]::GetEncoding($codePage, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
-        try { $text = $encoding.GetString($bytes, $offset, $bytes.Length - $offset) }
-        catch {
-            $decodeError = $_.Exception.GetBaseException()
-            if ($decodeError -isnot [Text.DecoderFallbackException]) { throw }
-            if ($offset -eq 0 -and $ScriptEncoding -eq 'Auto') {
-                $encoding = [Text.Encoding]::GetEncoding(1252, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback)
-                $text = $encoding.GetString($bytes, 0, $bytes.Length)
-                if ($Audit) { [void]$Audit.EncodingFallbacks.Add([pscustomobject]@{ SourceFile = $Path; Encoding = 'Windows1252' }) }
-                Update-AuditProgress $Audit ('Reading as Windows1252 after invalid UTF-8: ' + $Path) -Force
-            } else {
-                $message = 'Encoding error (' + $encoding.WebName + '): ' + $decodeError.Message
-                if ($offset -eq 0 -and $codePage -eq 65001) {
-                    $message += ' If this is a legacy Windows ANSI script, rerun Hotfix-Checker.bat -ScriptEncoding Default; use -ScriptEncoding Windows1252 for a known Western Windows-1252 file. No encoding was guessed and no source was changed.'
-                } else { $message += ' Check the file encoding; a Unicode BOM overrides -ScriptEncoding.' }
-                throw $message
-            }
-        }
-        if ($text.IndexOf([char]0) -ge 0) { throw 'Binary/NUL content is not a supported SQL*Plus text script.' }
+        $source = ConvertFrom-ScriptBytes $bytes $ScriptEncoding $Path $Audit
+        $text = $source.Text
         $lines = [regex]::Split($text, '\r\n|\n|\r')
+        $legacyCandidate = -1
+        if ($null -ne $MasterSnapshot) {
+            $MasterSnapshot.Bytes = $bytes
+            $MasterSnapshot.Source = $source
+            $marker = $script:JiraCaseMarker.Match($text)
+            $MasterSnapshot.Missing = -not $marker.Success
+            if ($marker.Success -and -not $marker.NextMatch().Success) {
+                $last = $lines.Length - 1
+                while ([string]::IsNullOrWhiteSpace($lines[$last])) { $last-- }
+                if ($lines[$last] -cmatch '\APROMPT JIRA HOTFIX CASE is (BUILD-[0-9]+)\z') {
+                    $legacyCandidate = $last
+                    $MasterSnapshot.LegacyId = $Matches[1]
+                }
+            }
+        }
         $readSucceeded = $true
         for ($n = 0; $n -lt $lines.Length; $n++) {
             if ($n % 256 -eq 0) { Update-AuditProgress $Audit ('Parsing ' + [IO.Path]::GetFileName($Path) + ': line ' + ($n + 1) + ' of ' + $lines.Length) }
             $state.Line = $n + 1
+            # SPOOL and PROMPT are free-text commands, discarded by Get-CodeLine.
+            # Recognize physical command lines only when the lexer starts in ordinary code.
+            if ($null -ne $MasterSnapshot -and -not $state.Block -and -not $state.Quote -and -not $state.AlternateEnd) {
+                if ($lines[$n] -match '\A[ \t]*SPOOL[ \t]+OFF[ \t]*;?[ \t]*(?:/\*(?:[^*]|\*(?!/))*\*/[ \t]*)*(?:--.*)?\z') {
+                    $MasterSnapshot.SpoolLine = $n
+                }
+                if ($n -eq $legacyCandidate) { $MasterSnapshot.LegacyLine = $n }
+            }
             $code = Get-CodeLine $lines[$n] $state
             if ($code.StartedInLiteral) { continue }
             $line = $code.Text.Trim()
             if (-not $line) { continue }
-            $command = ''; $operand = ''
+            $command = ''; $operand = ''; $sourceText = $lines[$n]; $lineNumber = $n + 1
             # Extend invocation detection here; operands are parsed separately.
             if ($line -match '^(@@|@)\s*(.*)$') { $command = $Matches[1]; $operand = $Matches[2] }
             elseif ($line -match '^(?i:START)\s+(?i:WITH)(?:\s|$)') {
                 $command = 'UNSUPPORTED'; $operand = $line
             }
             elseif ($line -match '^(?i:STA(?:R(?:T)?)?)(?:\s+(.*)|$)') { $command = 'START'; $operand = $Matches[1] }
-            elseif ($line -match '^(?i:HO(?:S(?:T)?)?)(?:\s|$)|^!') {
-                $command = 'HOST'; $operand = $line
+            elseif ($line -match $script:ExternalCommandPattern) {
+                $command = 'HOST'
+                # Keep only known command words. Arguments can contain login details.
+                $sourceText = $Matches[0].ToUpperInvariant()
+                if (-not $sourceText.StartsWith('SQLPLUS') -and
+                    $line.Substring($sourceText.Length) -match '^\s*"?sqlplus(?:\.exe)?"?(?=\s|$)') {
+                    $sourceText += ' sqlplus'
+                }
+                while ($line -match '(?:^|\s)-\s*$' -and $n + 1 -lt $lines.Length) {
+                    $n++
+                    $line = $lines[$n]
+                }
             }
             elseif ($line -match '^(?i:SET)\s+(?i:SUF(?:F(?:I(?:X)?)?)?)(?:\s|$)') {
                 $suffixUnknown = $true
                 [void]$issues.Add([pscustomobject]@{ SourceFile = $Path; LineNumber = $n + 1;
                     Message = 'SET SUFFIX is not modeled; extensionless targets require manual review.'; SourceText = $lines[$n] })
             }
-            elseif ($line -match '^(?i:SET)\s+(?i:DEF(?:I(?:N(?:E)?)?)?)\s+(?i:ON|OFF)\s*;?\s*$') {
-                # Standard toggles do not construct a filename or choose a custom
-                # substitution character. Variable-bearing targets remain manual
-                # review, and a prior custom setting stays conservative.
+            elseif ($line -match '^SET\s+(?:DEF(?:I(?:N(?:E)?)?)?\s+(?:ON|OFF)|ESC(?:A(?:P(?:E)?)?)?\s+OFF)\s*;?\s*$') {
+                # Disabling escapes or toggling standard DEFINE leaves plain filenames
+                # resolvable. Resolve-Call still rejects variables and unknown settings.
                 $state.Quote = ''; $state.AlternateEnd = ''
             }
             elseif ($line -match '^(?i:SET)\s+(?i:DEF(?:I(?:N(?:E)?)?)?|CON(?:C(?:A(?:T)?)?)?|ESC(?:A(?:P(?:E)?)?)?|SQLT\w*|CMDS\w*)(?:\s|$)') {
@@ -820,20 +1217,20 @@ function Read-Script([string]$Path, $Audit = $null) {
                 [void]$issues.Add([pscustomobject]@{ SourceFile = $Path; LineNumber = $n + 1;
                     Message = 'Parser/substitution setting is not modeled; supported calls require manual review.'; SourceText = $lines[$n] })
             }
-            elseif ($line -match '^(?i:EXECUTE)\s+(?i:IMMEDIATE)(?:\s|$)') {
-                # PL/SQL dynamic SQL can contain a multiline literal. It is not
-                # a SQL*Plus EXECUTE command; preserve its lexer state.
-            }
-            elseif ($line -match '^(?i:GET|RUN|R|EXEC(?:U(?:T(?:E)?)?)?|SQLPLUS)(?:\s|$)|^(?i:CALL|:R)\s|^#!|^(?i:@echo|param\s*\(|function\s|Import-Module\s|Write-Host\s)') {
+            # EXEC[UTE], CALL and Oracle FUNCTION source do not include script files.
+            # Leave their SQL literal state intact, including multiline EXECUTE IMMEDIATE.
+            elseif ($line -match '^R(?:U(?:N)?)?\s*;?$|^(?:GET|:R)(?:\s|$)|^#!|^(?:@echo|param\s*\(|function\s+[\w:-]+\s*(?:\([^)]*\)\s*)?\{|Import-Module\s|Write-Host\s)') {
                 $command = 'UNSUPPORTED'; $operand = $line
             }
             if ($command) {
-                $parts = if ($command -eq 'HOST' -or $command -eq 'UNSUPPORTED') {
+                $parts = if ($command -eq 'HOST') {
+                    @{ Target = ''; Arguments = ''; Error = $script:ExternalCommandNote }
+                } elseif ($command -eq 'UNSUPPORTED') {
                     @{ Target = ''; Arguments = $operand; Error = 'Unsupported invocation form; manual review required.' }
                 } else { Read-Target $operand }
                 if ($operand -match '(?:^|\s)-\s*$') { $parts.Error = 'Command continuation is not modeled; review this call and the next line.' }
-                [void]$calls.Add([pscustomobject]@{ SourceFile = $Path; LineNumber = $n + 1;
-                    SourceText = $lines[$n]; Command = $command; Target = $parts.Target;
+                [void]$calls.Add([pscustomobject]@{ SourceFile = $Path; LineNumber = $lineNumber;
+                    SourceText = $sourceText; Command = $command; Target = $parts.Target;
                     Arguments = $parts.Arguments; ParseError = $parts.Error })
                 # A malformed command's unmatched quote must not hide later calls.
                 $state.Quote = ''; $state.AlternateEnd = ''
@@ -933,10 +1330,19 @@ function Visit-Script($Audit, [string]$Path, [string[]]$Stack, [string]$Chain) {
         $Audit.SyntaxUnknown = $true; $Audit.ModelChanged = $true
         foreach ($issue in $parsed.Issues) { [void]$Audit.ModelIssues.Add($issue) }
     }
+    $direct = Test-SamePath $Path $Audit.Master
     $stackNow = @($Stack) + @($Path)
     foreach ($call in $parsed.Calls) {
-        $edgeChain = $Chain + ':' + $call.LineNumber + ' -> ' + $call.Target
-        $primary = Resolve-Call $call $Audit $edgeChain (Test-SamePath $Path $Audit.Master)
+        $edgeTarget = if ($call.Command -eq 'HOST') { $call.SourceText } else { $call.Target }
+        $edgeChain = $Chain + ':' + $call.LineNumber + ' -> ' + $edgeTarget
+        $primary = Resolve-Call $call $Audit $edgeChain $direct
+        if ($direct -and $call.Command -in @('START', '@', '@@') -and -not $call.ParseError) {
+            # Check the master's operand once per call, independently of file presence.
+            $leaf = ($call.Target -split '[\\/]')[-1]
+            if ([string]::Equals($leaf, $script:ProhibitedScriptName, [StringComparison]::OrdinalIgnoreCase)) {
+                [void]$Audit.ProhibitedCalls.Add($primary)
+            }
+        }
         # Only literal master calls with a normalized filesystem target qualify.
         # Dynamic/malformed targets and unsupported invocations still need review.
         if ($primary.Direct -and $primary.Status -in @('MissingInHotfix', 'OutsideHotfix') -and
@@ -981,7 +1387,10 @@ function Visit-Script($Audit, [string]$Path, [string[]]$Stack, [string]$Chain) {
                     if ($script:ExcludedExtensions -contains $extension -or
                         @('.bat', '.cmd', '.ps1', '.exe', '.dll', '.png', '.jpg', '.pdf', '.sh', '.py') -contains $extension) {
                         Add-Issue $Audit 'Reached content type is unsupported for nested SQL*Plus parsing.' $reference.ResolvedPath
-                    } else { Visit-Script $Audit $reference.ResolvedPath $stackNow ($Chain + ':' + $call.LineNumber + ' -> ' + (Get-RelativePath $reference.ResolvedPath $Audit.Root)) }
+                    } else {
+                        $childChain = $Chain + ':' + $call.LineNumber + ' -> ' + (Get-RelativePath $reference.ResolvedPath $Audit.Root)
+                        Visit-Script $Audit $reference.ResolvedPath $stackNow $childChain
+                    }
                 }
             }
         }
@@ -999,7 +1408,7 @@ function Get-MasterCallChecks($Audit) {
             elseif (@($refs | Where-Object { $_.Status -in @('MissingInHotfix', 'OutsideHotfix') }).Count) { 'Missing' }
             elseif (@($refs | Where-Object { $_.Status -ne 'Resolved' }).Count) { 'Review' }
             else { 'Present' }
-        [pscustomobject]@{ Target = $refs[0].Target; LineNumber = $refs[0].LineNumber; PresenceStatus = $status }
+        [pscustomobject]@{ Target = $refs[0].Target; LineNumber = $refs[0].LineNumber; SourceText = $refs[0].SourceText; PresenceStatus = $status }
     }
 }
 
@@ -1010,14 +1419,18 @@ function New-Audit([string]$Root, [string]$Master, [string]$Working, [bool]$Nest
         Encoding = $ScriptEncoding
         Files = (New-Object System.Collections.ArrayList); ByPath = (New-PathMap); ByName = (New-PathMap)
         References = (New-Object System.Collections.ArrayList); Issues = (New-Object System.Collections.ArrayList)
+        ProhibitedCalls = (New-Object System.Collections.ArrayList)
         Rows = @(); MasterCalls = @(); Cache = (New-PathMap); Visited = (New-PathMap); ModelIssues = (New-Object System.Collections.ArrayList)
         SuffixUnknown = $false; SyntaxUnknown = $false; ModelChanged = $false
         ExitCode = 2; Counts = @{}; Summary = ''; ReportPaths = @(); Repeated = @(); MasterReadable = $false
         InputError = ''; NormalizedRoot = $true
         ShowProgress = $false; ProgressWatch = [Diagnostics.Stopwatch]::StartNew()
-        EncodingFallbacks = (New-Object System.Collections.ArrayList)
-        InstallerStatus = 'NotChecked'; InstallerNote = ''; PromptInstallerRetry = $false; InstallerCanRetry = $true
-        InstallerRecoveryDirectory = (Join-Path $PSScriptRoot 'reports\installer-recovery')
+        EncodingFallbacks = [ordered]@{}
+        MasterCorrectionNote = ''; MasterCorrectionFailed = $false; AnalysisExitCode = 2
+        MasterWriteUnverified = $false; JiraFinding = ''; Interactive = $false
+        MasterChanges = [Collections.Generic.List[string]]::new()
+        InstallerStatus = 'NotChecked'; InstallerNote = ''; InstallerCanRetry = $true
+        RecoveryDirectory = (Join-Path $PSScriptRoot 'reports\recovery')
         ScriptRenameNotes = (New-Object System.Collections.ArrayList)
         DocumentationNote = ''; ZeroByteFiles = @(); InventoryComplete = $false
     }
@@ -1035,6 +1448,8 @@ function Invoke-Audit($Audit) {
         if (-not (Test-Path -LiteralPath $Audit.Master -PathType Leaf)) { throw 'Selected master does not exist or is inaccessible.' }
         if (-not (Test-Path -LiteralPath $Audit.WorkingDirectory -PathType Container)) { throw 'Assumed working directory does not exist or is inaccessible.' }
         Assert-NoPathLinks $Audit.WorkingDirectory
+        Update-MasterHotfixId $Audit
+        if (-not $Audit.MasterWriteUnverified) { Update-MasterJiraCase $Audit }
         Rename-HotfixScripts $Audit
         Rename-HotfixDocumentation $Audit
         Update-AuditProgress $Audit 'Scanning hotfix folders...' -Force
@@ -1047,7 +1462,7 @@ function Invoke-Audit($Audit) {
         # conservatively when a reached setting invalidates default assumptions.
         do {
             $Audit.ModelChanged = $false; $Audit.Visited = New-PathMap
-            $Audit.References.Clear(); $Audit.Issues.Clear()
+            $Audit.References.Clear(); $Audit.Issues.Clear(); $Audit.ProhibitedCalls.Clear()
             foreach ($issue in $inventoryIssues) { [void]$Audit.Issues.Add($issue) }
             Visit-Script $Audit $Audit.Master @() (Get-RelativePath $Audit.Master $Audit.Root)
         } while ($Audit.ModelChanged)
@@ -1073,7 +1488,7 @@ function Invoke-Audit($Audit) {
         }
     }
     $rows = foreach ($file in @($Audit.Files | Sort-Object RelativePath)) {
-        if ($file.Excluded -or (Test-SamePath $file.FullPath $Audit.Master)) { continue }
+        if ($file.Excluded -or $file.ExcludedFromCoverageByName -or (Test-SamePath $file.FullPath $Audit.Master)) { continue }
         $matched = @(); if ($matchesByPath.ContainsKey($file.FullPath)) { $matched = @($matchesByPath[$file.FullPath]) }
         $direct = @($matched | Where-Object { $_.Direct })
         $indirect = @($matched | Where-Object { -not $_.Direct })
@@ -1104,12 +1519,13 @@ function Invoke-Audit($Audit) {
     } | Sort-Object RelativePath)
     $Audit.Counts = Get-AuditCounts $Audit
     $incomplete = ($Audit.Issues.Count -gt 0 -or $Audit.Counts['Master calls requiring review'] -gt 0 -or
-        @($Audit.References | Where-Object { $_.Status -in @('Unresolved', 'Unsupported') }).Count -gt 0)
-    $findings = ($Audit.ZeroByteFiles.Count -gt 0 -or @($Audit.Rows | Where-Object { $_.DirectReferenceStatus -ne 'DirectlyReferenced' }).Count -gt 0 -or
+        @($Audit.References | Where-Object { $_.Status -in $script:IncompleteReferenceStatuses }).Count -gt 0)
+    $findings = ($Audit.ProhibitedCalls.Count -gt 0 -or $Audit.ZeroByteFiles.Count -gt 0 -or @($Audit.Rows | Where-Object { $_.DirectReferenceStatus -ne 'DirectlyReferenced' }).Count -gt 0 -or
         @($Audit.References | Where-Object { $_.Status -notin @('Resolved', 'IgnoredMissing') -or $_.Cycle }).Count -gt 0 -or $Audit.Repeated.Count -gt 0)
-    $Audit.ExitCode = if ($incomplete) { 2 } elseif ($findings) { 1 } else { 0 }
+    $Audit.AnalysisExitCode = if ($incomplete) { 2 } elseif ($findings) { 1 } else { 0 }
+    $Audit.ExitCode = if ($Audit.MasterCorrectionFailed) { 2 } else { [Math]::Max($Audit.AnalysisExitCode, [int][bool]$Audit.JiraFinding) }
     foreach ($row in $Audit.Rows) {
-        $row | Add-Member -NotePropertyName AuditStatus -NotePropertyValue $(if ($incomplete) { 'Incomplete' } else { 'Completed' })
+        $row | Add-Member -NotePropertyName AuditStatus -NotePropertyValue $(if ($Audit.ExitCode -eq 2) { 'Incomplete' } else { 'Completed' })
     }
 }
 
@@ -1133,170 +1549,168 @@ function Get-AuditCounts($Audit) {
     }
     $counts['Repeated targets'] = $Audit.Repeated.Count
     $counts['0KB files found'] = $Audit.ZeroByteFiles.Count
+    $counts['Master ID corrections incomplete'] = [int]$Audit.MasterCorrectionFailed
+    $counts['Prohibited script calls detected'] = $Audit.ProhibitedCalls.Count
+    $counts['Files excluded from coverage by name'] = @($Audit.Files | Where-Object { $_.ExcludedFromCoverageByName }).Count
     $counts['Cycles'] = @($Audit.References | Where-Object { $_.Cycle }).Count
     $counts['Read errors / other incomplete-analysis reasons'] = $Audit.Issues.Count
     return $counts
 }
 
-function Get-MasterCallSummary($Audit) {
-    $s = New-Object 'System.Collections.Generic.List[string]'
-    $s.Add((Get-SectionBanner 'Master call file check (hotfix folder)'))
-    if (-not $Audit.MasterReadable) {
-        $s.Add('File presence result: COULD NOT CHECK - the hotfix or master could not be read.')
-        return ($s -join [Environment]::NewLine)
-    }
-    $missing = @($Audit.MasterCalls | Where-Object { $_.PresenceStatus -eq 'Missing' })
-    $review = @($Audit.MasterCalls | Where-Object { $_.PresenceStatus -eq 'Review' })
-    if ($missing.Count) {
-        $s.Add('File presence result: NO - ' + $missing.Count + ' required call(s) have no matching file in the hotfix folder.')
-    } elseif ($Audit.ExitCode -eq 2 -or $review.Count) {
-        $s.Add('File presence result: INCOMPLETE - some files or calls could not be checked.')
-    } elseif (-not $Audit.MasterCalls.Count) {
-        $s.Add('File presence result: No active master calls to check.')
-    } else {
-        $s.Add('File presence result: YES - all required master calls have matching files in the hotfix folder.')
-    }
-    foreach ($label in @('Master calls checked', 'Calls with files present', 'Allowed missing calls ignored', 'Required calls missing files')) {
-        $s.Add($label + ': ' + $Audit.Counts[$label])
-    }
-    $s.Add(''); $s.Add('Required files missing from hotfix folder (master line numbers)')
-    if (-not $missing.Count) { $s.Add('  (none)') }
-    foreach ($call in $missing) { $s.Add('  ' + $call.Target + ' (line ' + $call.LineNumber + ')') }
-    if ($review.Count) {
-        $s.Add('Note: ' + $review.Count + ' script call(s) could not be resolved. Use -DetailedReport for source lines and reasons.')
-    }
-    return ($s -join [Environment]::NewLine)
+function Add-ReportHeading($Lines, $Colors, [string]$Title, [string]$Color) {
+    $Lines.Add('')
+    if ($Color) { $Colors[$Lines.Count] = $Color }
+    $Lines.Add($Title)
 }
 
-function Get-ZeroByteSummary($Audit) {
-    $s = New-Object 'System.Collections.Generic.List[string]'
-    $s.Add((Get-SectionBanner '0KB file check'))
-    if ($Audit.ZeroByteFiles.Count) {
-        $s.Add('0KB files found: ' + $Audit.ZeroByteFiles.Count)
-        foreach ($file in $Audit.ZeroByteFiles) { $s.Add('  ' + (ConvertTo-SafeText $file.RelativePath)) }
-    } elseif ($Audit.InventoryComplete) {
-        $s.Add('0KB files were not found.')
-    } else {
-        $s.Add('0KB files could not be fully checked.')
-    }
-    if (-not $Audit.InventoryComplete) { $s.Add('Note: The inventory is incomplete; these results cover only accessible files.') }
-    return ($s -join [Environment]::NewLine)
-}
-
-function Get-CoverageSummary($Audit) {
-    $s = New-Object 'System.Collections.Generic.List[string]'
-    $s.Add('Executed by: ' + (ConvertTo-SafeText $Audit.ExecutedBy))
-    $s.Add('Hotfix: ' + (ConvertTo-SafeText $Audit.Root))
-    $s.Add('Selected master: ' + (ConvertTo-SafeText $Audit.Master))
-    if ($Audit.InstallerNote) { $s.Add((ConvertTo-SafeText $Audit.InstallerNote)) }
-    foreach ($note in $Audit.ScriptRenameNotes) { $s.Add((ConvertTo-SafeText $note)) }
-    if ($Audit.DocumentationNote) { $s.Add((ConvertTo-SafeText $Audit.DocumentationNote)) }
-    foreach ($choice in $Audit.EncodingFallbacks) {
-        $s.Add('Encoding fallback: ' + (ConvertTo-SafeText (Get-RelativePath $choice.SourceFile $Audit.Root)) + ' read as ' + $choice.Encoding + ' after invalid UTF-8.')
-    }
-    if (@($Audit.References | Where-Object { $_.MatchingMethod -eq 'FilenamePresence' }).Count) {
-        $s.Add('Matching: Bare filenames called in the master cover all exact-name copies across hotfix folders; runtime path selection is not verified.')
-    }
-    if (-not $Audit.MasterReadable) {
-        $s.Add('Result: COULD NOT CHECK - the hotfix or master could not be read.')
-        if ($Audit.Issues.Count) { $s.Add('Reason: ' + (ConvertTo-SafeText $Audit.Issues[0].Message)) }
-        $s.Add(''); $s.Add((Get-MasterCallSummary $Audit))
-        $s.Add(''); $s.Add((Get-ZeroByteSummary $Audit))
-        return ($s -join [Environment]::NewLine)
-    }
-    $notDirect = @($Audit.Rows | Where-Object { $_.DirectReferenceStatus -ne 'DirectlyReferenced' } | Sort-Object RelativeFilePath)
-    if ($notDirect.Count) {
-        $s.Add('Result: ' + $(if ($Audit.ExitCode -eq 2) { '' } else { 'NO - ' }) + $notDirect.Count + ' file(s) have no matching call in the master.')
-    } elseif ($Audit.ExitCode -eq 2) {
-        $s.Add('Result: Every listed file has a matching call, but the check is incomplete.')
-    } elseif (-not $Audit.Rows.Count) {
-        $s.Add('Result: No eligible files to check.')
-    } else {
-        $s.Add('Result: YES - all checked files are called by the master.')
-    }
-    $s.Add('Files checked: ' + $Audit.Rows.Count)
-    $s.Add('Files called by master: ' + $Audit.Counts['Files directly referenced'])
-    $s.Add('Files with no matching call: ' + $notDirect.Count)
-    $s.Add('Skipped: selected master and ' + $Audit.Counts['Files excluded by extension'] + ' file(s) with excluded extensions (' + ($script:ExcludedExtensions -join ', ') + ').')
-    if ($Audit.ExitCode -eq 2) {
-        if ($Audit.Issues.Count) { $s.Add('Reason: ' + (ConvertTo-SafeText $Audit.Issues[0].Message)) }
-    } elseif (@($Audit.References | Where-Object { $_.Status -eq 'Ambiguous' }).Count) {
-        $s.Add('Note: An ambiguous filename could not be matched to a specific file.')
-    }
-    $s.Add('')
-    $s.Add((Get-SectionBanner 'Files with no matching call in the master'))
-    if (-not $notDirect.Count) { $s.Add('  (none)') }
-    foreach ($row in $notDirect) { $s.Add('  ' + $row.RelativeFilePath) }
-    $s.Add(''); $s.Add((Get-MasterCallSummary $Audit))
-    $s.Add(''); $s.Add((Get-ZeroByteSummary $Audit))
-    return ($s -join [Environment]::NewLine)
-}
-
-function Get-Summary($Audit) {
-    $s = New-Object 'System.Collections.Generic.List[string]'
-    $notDirect = @($Audit.Rows | Where-Object { $_.DirectReferenceStatus -ne 'DirectlyReferenced' })
-    $s.Add((Get-SectionBanner 'Hotfix Checker'))
-    $s.Add('Executed by: ' + (ConvertTo-SafeText $Audit.ExecutedBy))
-    $s.Add('Hotfix: ' + (ConvertTo-SafeText $Audit.Root)); $s.Add('Selected master: ' + (ConvertTo-SafeText $Audit.Master))
-    $s.Add('Static references only; no hotfix scripts were executed.')
-    if ($Audit.InstallerNote) { $s.Add((ConvertTo-SafeText $Audit.InstallerNote)) }
-    foreach ($note in $Audit.ScriptRenameNotes) { $s.Add((ConvertTo-SafeText $note)) }
-    if ($Audit.DocumentationNote) { $s.Add((ConvertTo-SafeText $Audit.DocumentationNote)) }
-    $s.Add('Result: ' + $(if ($Audit.ExitCode -eq 2) { 'INCOMPLETE / FAILED - coverage is provisional.' } elseif ($Audit.ExitCode -eq 1) { 'Completed with findings.' } else { 'Completed with no findings.' }))
-    $s.Add('Mode: ' + $(if ($Audit.Nested) { 'Direct and reachable nested calls' } else { 'Direct master calls only' }))
-    $s.Add('Assumed working directory (START/@): ' + (ConvertTo-SafeText $Audit.WorkingDirectory))
-    $s.Add('Script encoding without BOM: ' + $Audit.Encoding + ' (Unicode BOM overrides).')
-    foreach ($choice in $Audit.EncodingFallbacks) {
-        $s.Add('Automatic per-file encoding fallback: ' + (ConvertTo-SafeText $choice.SourceFile) + ' = ' + $choice.Encoding)
-    }
-    $s.Add('Bare START/@ filenames in the master cover all exact-name copies; explicit paths and @@ remain path-based. Nested reads use only the resolved primary path.')
-    $s.Add('@@ resolves relative to its caller. Default suffix: .sql unless flagged as unknown.')
-    $s.Add('UniqueFilename is an inventory match, not proof of runtime lookup. SQLPATH is not searched.')
+function Add-ReferenceDetails($Lines, $Audit) {
+    $Lines.Add('')
+    $Lines.Add('Analysis details')
+    $Lines.Add('  Executed by: ' + $Audit.ExecutedBy)
+    $Lines.Add('  Hotfix: ' + $Audit.Root)
+    $Lines.Add('  Assumed working directory (START/@): ' + $Audit.WorkingDirectory)
+    $Lines.Add('  Mode: ' + $(if ($Audit.Nested) { 'Direct and reachable nested calls' } else { 'Direct master calls only' }))
+    $Lines.Add('  Script encoding without BOM: ' + $Audit.Encoding)
     foreach ($entry in $Audit.Counts.GetEnumerator()) {
-        if ($Audit.Nested -or $entry.Key -ne 'Files referenced only indirectly') { $s.Add($entry.Key + ': ' + $entry.Value) }
+        if ($entry.Key -eq 'Files excluded from coverage by name') { continue }
+        if (-not $Audit.Nested -and $entry.Key -eq 'Files referenced only indirectly') { continue }
+        $Lines.Add('  ' + $entry.Key + ': ' + $entry.Value)
     }
-    $s.Add(''); $s.Add((Get-SectionBanner 'Files with no matching call in the master'))
-    if (-not $notDirect.Count) { $s.Add('  (none found in the accessible inventory)') }
-    foreach ($group in @($notDirect | Group-Object Extension | Sort-Object Name)) {
-        $s.Add('  ' + $group.Name)
-        foreach ($row in $group.Group) {
-            $s.Add('    ' + $row.RelativeFilePath + ' [' + $row.DirectReferenceStatus + '; ' + $row.IndirectReferenceStatus + ']')
-        }
-    }
-    $s.Add(''); $s.Add((Get-MasterCallSummary $Audit))
-    $s.Add(''); $s.Add((Get-ZeroByteSummary $Audit))
     foreach ($section in @(
         @{ Title = 'Ambiguous references'; Status = @('Ambiguous') },
         @{ Title = 'Unresolved / manual review'; Status = @('Unresolved', 'Unsupported') },
         @{ Title = 'Call targets not found within scanned hotfix'; Status = @('MissingInHotfix') },
-        @{ Title = 'References outside scanned hotfix (not checked externally)'; Status = @('OutsideHotfix') }
+        @{ Title = 'References outside scanned hotfix'; Status = @('OutsideHotfix') }
     )) {
-        $s.Add(''); $s.Add($section.Title + ':')
-        $refs = @($Audit.References | Where-Object { $section.Status -contains $_.Status })
-        if (-not $refs.Count) { $s.Add('  (none)') }
+        $refs = @($Audit.References | Where-Object { $_.Status -in $section.Status })
+        if (-not $refs.Count) { continue }
+        $Lines.Add(''); $Lines.Add($section.Title)
         foreach ($r in $refs) {
-            $s.Add('  ' + $r.SourceFile + ':' + $r.LineNumber + ' [' + $r.Status + '] ' + $r.SourceText)
-            $s.Add('    ' + $r.Notes)
-            if ($r.ResolvedPath) { $s.Add('    Normalized target: ' + $r.ResolvedPath) }
-            if ($r.Candidates) { $s.Add('    Candidates: ' + $r.Candidates) }
+            $Lines.Add('  ' + $r.SourceFile + ':' + $r.LineNumber + ' [' + $r.Status + '] ' + $r.SourceText)
+            if ($r.Command -ne 'HOST') { $Lines.Add('    ' + $r.Notes) }
+            if ($r.ResolvedPath) { $Lines.Add('    Normalized target: ' + $r.ResolvedPath) }
+            if ($r.Candidates) { $Lines.Add('    Candidates: ' + $r.Candidates) }
+            $Lines.Add('    Chain: ' + $r.CallChain)
         }
     }
-    $s.Add(''); $s.Add('Detected resolved calls (source lines and representative call chains):')
-    foreach ($r in @($Audit.References | Where-Object { $_.Status -eq 'Resolved' })) {
-        $s.Add('  ' + $r.SourceFile + ':' + $r.LineNumber + ' -> ' + $r.ResolvedPath + ' [' + $r.MatchingMethod + ']')
-        $s.Add('    Chain: ' + $r.CallChain)
-        if ($r.Notes) { $s.Add('    ' + $r.Notes) }
+    $resolved = @($Audit.References | Where-Object { $_.Status -eq 'Resolved' })
+    if ($resolved.Count) {
+        $Lines.Add(''); $Lines.Add('Detected resolved calls')
+        foreach ($r in $resolved) {
+            $Lines.Add('  ' + $r.SourceFile + ':' + $r.LineNumber + ' -> ' + $r.ResolvedPath + ' [' + $r.MatchingMethod + ']')
+            $Lines.Add('    Chain: ' + $r.CallChain)
+            if ($r.Notes) { $Lines.Add('    ' + $r.Notes) }
+        }
     }
-    $s.Add(''); $s.Add('Repeated calls (static call sites, not runtime execution counts):')
-    foreach ($g in $Audit.Repeated) {
-        $s.Add('  ' + $g.Name + ': ' + $g.Count + ' call sites - ' + (($g.Group | ForEach-Object { $_.SourceFile + ':' + $_.LineNumber }) -join ' | '))
+    if ($Audit.Repeated.Count) {
+        $Lines.Add(''); $Lines.Add('Repeated calls')
+        foreach ($g in $Audit.Repeated) {
+            $Lines.Add('  ' + $g.Name + ': ' + $g.Count + ' call sites - ' + (($g.Group | ForEach-Object { $_.SourceFile + ':' + $_.LineNumber }) -join ' | '))
+        }
     }
-    if (-not $Audit.Repeated.Count) { $s.Add('  (none)') }
-    $s.Add(''); $s.Add('Read errors / incomplete-analysis reasons:')
-    foreach ($issue in $Audit.Issues) { $s.Add((ConvertTo-SafeText ('  ' + $issue.SourceFile + ':' + $issue.LineNumber + ' ' + $issue.Message + ' ' + $issue.SourceText))) }
-    if (-not $Audit.Issues.Count) { $s.Add('  (none)') }
-    $s.Add(''); $s.Add('This audit does not prove that a deployment will execute successfully. Exit code: ' + $Audit.ExitCode)
-    return ($s -join [Environment]::NewLine)
+}
+
+function Get-Summary($Audit, [switch]$Detailed, [string]$ReportPath, [hashtable]$Colors = @{}) {
+    $s = [Collections.Generic.List[string]]::new()
+    $s.Add('HOTFIX CHECKER')
+    $Colors[$s.Count] = 'Cyan'
+    $s.Add((Get-HotfixName $Audit.Root -SkipLookup:(-not $Audit.NormalizedRoot)))
+    $master = $Audit.Master
+    if (Test-InRoot $master $Audit.Root) { $master = Get-RelativePath $master $Audit.Root }
+    $s.Add('Master  ' + $master)
+
+    $uncalled = @($Audit.Rows | Where-Object { $Audit.MasterReadable -and $_.DirectReferenceStatus -ne 'DirectlyReferenced' } | Sort-Object RelativeFilePath)
+    $missing = @($Audit.MasterCalls | Where-Object { $Audit.MasterReadable -and $_.PresenceStatus -eq 'Missing' })
+    $optional = $uncalled.Count + $missing.Count
+    $status = if ($Audit.ExitCode -eq 2) { 'Check incomplete.' } else { 'Check complete.' }
+    if ($optional) {
+        $unit = if ($optional -eq 1) { 'item' } else { 'items' }
+        $status += " $optional $unit for optional review."
+    } elseif ($Audit.ExitCode -eq 0) { $status += ' No findings.' }
+    $color = if ($Audit.ExitCode -eq 2) { 'Red' } elseif ($optional) { 'Blue' }
+    Add-ReportHeading $s $Colors $status $color
+
+    if ($Audit.ProhibitedCalls.Count) {
+        Add-ReportHeading $s $Colors 'PROHIBITED HOTFIX SCRIPT CALL' 'Red'
+        foreach ($call in $Audit.ProhibitedCalls) {
+            $s.Add('  Source: ' + (Get-RelativePath $call.SourceFile $Audit.Root) + ' (line ' + $call.LineNumber + ')')
+            $s.Add('  Detected call: ' + $call.SourceText.Trim())
+        }
+        if ($Audit.ProhibitedCalls.Count -eq 1) { $s.Add('  Remove the detected call before deployment.') }
+        else { $s.Add('  Remove all detected calls listed above before deployment.') }
+    }
+    if ($Audit.ExitCode -eq 2) {
+        Add-ReportHeading $s $Colors 'Incomplete checks' 'Red'
+        if ($Audit.MasterCorrectionNote) { $s.Add('  ' + $Audit.MasterCorrectionNote) }
+        if (-not $Audit.MasterReadable) { $s.Add('  The hotfix or selected master could not be read.') }
+        if (-not $Audit.InventoryComplete) { $s.Add('  The inventory is incomplete. Results cover only accessible files.') }
+        $shown = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $hasExternalCommand = $false
+        $referenceIssues = @($Audit.References | Where-Object { $_.Status -in $script:IncompleteReferenceStatuses } |
+            Select-Object SourceFile, LineNumber, SourceText, @{ Name = 'Message'; Expression = { $_.Notes } })
+        foreach ($issue in (@($Audit.Issues) + $referenceIssues)) {
+            if ($issue.Message -eq $script:ExternalCommandNote) { $hasExternalCommand = $true }
+            $location = $issue.SourceFile
+            if (Test-InRoot $location $Audit.Root) { $location = Get-RelativePath $location $Audit.Root }
+            if ($issue.LineNumber) { $location += ':' + $issue.LineNumber }
+            $line = '  ' + $location + ' - ' + $issue.Message
+            if ($shown.Add($line)) {
+                $s.Add($line)
+                if ($issue.SourceText) { $s.Add('    ' + $issue.SourceText.Trim()) }
+            }
+        }
+        if ($hasExternalCommand) { $s.Add('  Static analysis cannot determine which scripts an external command would reach.') }
+    }
+    if ($Audit.JiraFinding) { Add-ReportHeading $s $Colors $Audit.JiraFinding }
+    if ($Audit.ZeroByteFiles.Count) {
+        Add-ReportHeading $s $Colors ('Zero-byte files (' + $Audit.ZeroByteFiles.Count + ')')
+        foreach ($file in $Audit.ZeroByteFiles) { $s.Add('  ' + $file.RelativePath) }
+    }
+    if ($uncalled.Count) {
+        Add-ReportHeading $s $Colors ('Files with no matching call in the master (' + $uncalled.Count + ')') 'Blue'
+        foreach ($row in $uncalled) { $s.Add('  ' + $row.RelativeFilePath) }
+    }
+    if ($missing.Count) {
+        Add-ReportHeading $s $Colors ('Master calls with no matching file (' + $missing.Count + ')') 'Blue'
+        foreach ($call in $missing) {
+            $s.Add('  ' + $call.Target + ' (master script line ' + $call.LineNumber + ')')
+        }
+    }
+    $changes = @($Audit.MasterChanges)
+    if ($Audit.InstallerStatus -eq 'Updated') { $changes += $Audit.InstallerNote }
+    $changes += @($Audit.ScriptRenameNotes | Where-Object { $_.StartsWith('Script renamed:') })
+    if ($Audit.DocumentationNote.StartsWith('Documentation renamed:')) { $changes += $Audit.DocumentationNote }
+    if ($changes.Count) {
+        Add-ReportHeading $s $Colors 'Local file changes' 'Green'
+        foreach ($change in $changes) {
+            $Colors[$s.Count] = 'Green'
+            $s.Add('  ' + $change)
+        }
+    }
+    $notes = [Collections.Generic.List[string]]::new()
+    foreach ($choice in $Audit.EncodingFallbacks.GetEnumerator()) {
+        $notes.Add('Encoding fallback: ' + (Get-RelativePath $choice.Key $Audit.Root) + ' read as ' + $choice.Value + ' after invalid UTF-8.')
+    }
+    if (@($Audit.References | Where-Object { $_.MatchingMethod -eq 'FilenamePresence' }).Count) {
+        $notes.Add('Matching: Bare filenames called in the master cover all exact-name copies across hotfix folders; runtime path selection is not verified.')
+    }
+    if ($notes.Count) {
+        Add-ReportHeading $s $Colors 'Analysis notes'
+        foreach ($note in $notes) { $s.Add('  ' + $note) }
+    }
+    if ($Detailed) {
+        Add-ReferenceDetails $s $Audit
+        if ($Audit.ReportPaths.Count -gt 1) {
+            Add-ReportHeading $s $Colors 'Detailed CSV files'
+            foreach ($path in ($Audit.ReportPaths | Select-Object -Skip 1)) { $s.Add('  ' + $path) }
+        }
+    }
+    if ($ReportPath) {
+        Add-ReportHeading $s $Colors 'Saved report'
+        $s.Add('  ' + $ReportPath)
+    }
+    # Escape each data line before joining so input cannot create a new heading.
+    return (($s | ForEach-Object { ConvertTo-SafeText $_ }) -join [Environment]::NewLine)
 }
 
 function Write-ReportCsv([object[]]$Rows, [string[]]$Columns, [string]$Path) {
@@ -1330,7 +1744,7 @@ function Select-Master([string]$Root) {
         } catch { Write-Console ('Master detection warning: ' + $_.Exception.Message) }
     }
     if ($detectedMaster) {
-        Write-Console ("`nDetected master: " + $detectedMaster)
+        Write-Console $detectedMaster 'Cyan' -Label "`nDetected master: "
         while ($true) {
             Write-Console ('Is ' + [IO.Path]::GetFileName($detectedMaster) + ' the master script for this hotfix? (Y/N)')
             $confirmation = (Read-Host 'Y/N').Trim()
@@ -1403,7 +1817,7 @@ function Invoke-Checker {
             [void]$jobs.Add(@{ Hotfix = $HotfixPath[$i]; Master = $MasterPath[$i]; Working = $wd })
         }
     } else {
-        Write-Console (Get-SectionBanner 'Hotfix Checker - check file coverage and master call targets')
+        Write-Console 'HOTFIX CHECKER' 'Cyan'
         Write-Console 'Enter hotfix folders one per line; submit a blank line when finished.'
         while ($true) {
             $prompt = if ($jobs.Count) { 'Another hotfix folder (press Enter to choose masters)' } else { 'Hotfix folder' }
@@ -1457,50 +1871,53 @@ function Invoke-Checker {
     if ($audits.Count -gt 1) { Write-Console ('Hotfixes checked: ' + $audits.Count) }
     foreach ($audit in $audits) {
         $index++
-        $name = Get-ReportName (Get-HotfixName $audit.Root)
+        $name = Get-ReportName (Get-HotfixName $audit.Root -SkipLookup:(-not $audit.NormalizedRoot))
         $runFolder = New-ReportFolder $reportRoot $timestamp $name
         $script:LastRunFolder = $runFolder
         $summaryPath = Join-Path $runFolder ('summary_' + $name + '.txt')
-        Write-Console ("`nChecking hotfix: " + (ConvertTo-SafeText $audit.Root))
+        $audit.Interactive = (-not $NonInteractive -and -not $HotfixPath -and -not $MasterPath -and -not $InputCsv)
+        $labelColor = if ($audit.Interactive) { 'Cyan' }
+        Write-Console (ConvertTo-SafeText $audit.Root) $labelColor -Label "`nChecking hotfix: "
         if ($DetailedReport) { Write-Console ('Selected master: ' + (ConvertTo-SafeText $audit.Master)) }
         $audit.ShowProgress = $true
-        $audit.InstallerRecoveryDirectory = $runFolder
-        $audit.PromptInstallerRetry = (-not $NonInteractive -and -not $HotfixPath -and -not $MasterPath -and -not $InputCsv)
+        $audit.RecoveryDirectory = $runFolder
         Invoke-Audit $audit
-        if (-not $DetailedReport) {
-            # Normal runs check both coverage directions. Repeated calls and
-            # cycles remain detailed-report findings.
-            if ($audit.ExitCode -ne 2) {
-                $audit.ExitCode = if ($audit.Counts['Files not directly referenced'] -or $audit.Counts['Required calls missing files'] -or $audit.ZeroByteFiles.Count) { 1 } else { 0 }
-            }
-            $summary = (Get-SectionBanner 'Hotfix Checker') + [Environment]::NewLine + (Get-CoverageSummary $audit)
-            $summary += [Environment]::NewLine + [Environment]::NewLine + 'Summary saved to: ' + $summaryPath
-            Write-Console '  Saving summary...'
-            Write-ReportText $summaryPath @($summary)
-            $audit.ReportPaths = @($summaryPath)
-            Write-Console ("`n" + $summary)
-            if ($audit.ExitCode -gt $overall) { $overall = $audit.ExitCode }
-            continue
+        if (-not $DetailedReport -and $audit.ExitCode -ne 2) {
+            # Repeated calls and cycles remain detailed-report findings.
+            $audit.ExitCode = if ($audit.JiraFinding -or $audit.ProhibitedCalls.Count -or $audit.Counts['Files not directly referenced'] -or $audit.Counts['Required calls missing files'] -or $audit.ZeroByteFiles.Count) { 1 } else { 0 }
         }
-        $audit.Summary = Get-Summary $audit
-        $stem = '{0:D2}_{1}' -f $index, ($name -replace '[^a-zA-Z0-9._-]', '_')
-        $txt = $summaryPath
-        $csv = Join-Path $runFolder ($stem + '_files.csv')
-        $refsCsv = Join-Path $runFolder ($stem + '_references.csv')
-        Update-AuditProgress $audit 'Saving detailed reports...' -Force
-        Write-ReportText $txt @($audit.Summary)
-        Write-ReportCsv @($audit.Rows) $fileColumns $csv
-        Write-ReportCsv @($audit.References) $refColumns $refsCsv
-        $audit.ReportPaths = @($txt, $csv, $refsCsv)
-        Write-Console "`n$($audit.Summary)"
-        Write-Console "`nReports:"
-        foreach ($report in $audit.ReportPaths) { Write-Console ('  ' + $report) }
+        $audit.ReportPaths = @($summaryPath)
+        if ($DetailedReport) {
+            $stem = '{0:D2}_{1}' -f $index, ($name -replace '[^a-zA-Z0-9._-]', '_')
+            $csv = Join-Path $runFolder ($stem + '_files.csv')
+            $refsCsv = Join-Path $runFolder ($stem + '_references.csv')
+            $audit.ReportPaths += @($csv, $refsCsv)
+        }
+        $colors = @{}
+        $audit.Summary = Get-Summary $audit -Detailed:$DetailedReport -ReportPath $summaryPath -Colors $colors
+        Update-AuditProgress $audit 'Saving summary...' -Force
+        Write-ReportText $summaryPath @($audit.Summary)
+        if ($DetailedReport) {
+            Write-ReportCsv @($audit.Rows) $fileColumns $csv
+            Write-ReportCsv @($audit.References) $refColumns $refsCsv
+        }
+        Write-Console ''
+        if ([Console]::IsOutputRedirected) {
+            Write-Console $audit.Summary
+        } else {
+            $lineNumber = 0
+            foreach ($line in ($audit.Summary -split '\r?\n')) {
+                Write-Console $line $colors[$lineNumber]
+                $lineNumber++
+            }
+        }
         if ($audit.ExitCode -gt $overall) { $overall = $audit.ExitCode }
     }
     if (-not $DetailedReport) { return $overall }
-    $totals = @((Get-SectionBanner 'Hotfix Checker - combined totals'),
+    $totals = @('HOTFIX CHECKER - combined totals',
         ('Executed by: ' + (ConvertTo-SafeText $audits[0].ExecutedBy)), ('Hotfixes reviewed: ' + $audits.Count))
     foreach ($label in $audits[0].Counts.Keys) {
+        if ($label -eq 'Files excluded from coverage by name') { continue }
         $value = ($audits | ForEach-Object { $_.Counts[$label] } | Measure-Object -Sum).Sum
         if ($label -eq 'Files referenced only indirectly' -and -not $IncludeNested) { $value = 'Not checked (direct-only mode)' }
         if ($label -eq 'Unresolved references') {
@@ -1512,14 +1929,14 @@ function Invoke-Checker {
     }
     $totals += 'Incomplete / failed hotfixes: ' + @($audits | Where-Object { $_.ExitCode -eq 2 }).Count
     $totals += 'Overall exit code: ' + $overall
-    $totals = $totals -join [Environment]::NewLine
     if ($audits.Count -gt 1) {
         $runFolder = New-ReportFolder $reportRoot $timestamp 'Combined'
         $script:LastRunFolder = $runFolder
     }
     $combined = Join-Path $runFolder 'combined_summary.txt'
+    $totals = ($totals + @('', 'Saved report', ('  ' + $combined))) -join [Environment]::NewLine
     Write-ReportText $combined @($totals)
-    Write-Console "`n$totals`nCombined summary: $combined"
+    Write-Console "`n$totals"
     return $overall
 }
 
@@ -1528,10 +1945,18 @@ if ($MyInvocation.InvocationName -ne '.') {
     $interactiveRun = (-not $HotfixPath -and -not $MasterPath -and -not $InputCsv -and -not $NonInteractive -and -not $Help)
     $script:LastRunFolder = ''
     $code = 2
-    try { $code = Invoke-Checker }
+    $previousEncoding = $null
+    try {
+        # An OEM code page can lose the build arrow and characters in SQL or paths.
+        if ([Console]::IsOutputRedirected -and [Console]::OutputEncoding.CodePage -ne 65001) {
+            $previousEncoding = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        }
+        $code = Invoke-Checker
+    }
     catch {
         $failure = $_
-        Write-Console ('INCOMPLETE / FAILED: ' + (ConvertTo-SafeText $failure.Exception.Message))
+        Write-Console ('Check incomplete. ' + (ConvertTo-SafeText $failure.Exception.Message)) 'Red'
         # LastRunFolder is set only after the report destination passes all guards.
         # Preserve diagnostics there if an unexpected failure follows.
         if ($script:LastRunFolder) {
@@ -1550,6 +1975,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             Write-Console "`nPress Enter to close this window."
             try { [void](Read-Host) } catch { Write-Console ('Unable to wait for input: ' + $_.Exception.Message) }
         }
+        if ($previousEncoding) { [Console]::OutputEncoding = $previousEncoding }
     }
     exit $code
 }

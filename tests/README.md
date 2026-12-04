@@ -5,7 +5,7 @@ from the utility folder. Tests need Windows PowerShell 5.1, but no Pester or ext
 dependencies. They retain generated cases and reports outside fixture hotfixes in
 `tests\.work`. Do not execute any fixture scripts yourself.
 
-| Fixture | Mode | Discovered | Excluded | Eligible | Direct | Not direct | Indirect only | Exit |
+| Fixture | Mode | Discovered | Excluded | Eligible | Direct | Not direct | Indirect only | Analysis exit |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Hotfix one | Direct | 36 | 8 | 27 | 16 | 11 | Not checked | 2 |
 | Hotfix one | Nested | 36 | 8 | 27 | 16 | 11 | 1 | 2 |
@@ -13,6 +13,42 @@ dependencies. They retain generated cases and reports outside fixture hotfixes i
 | Clean | Either | 2 | 0 | 1 | 1 | 0 | 0 if nested | 0 |
 | Settings | Direct | 4 | 0 | 3 | 2 | 1 | Not checked | 1 |
 | Settings | Nested | 4 | 0 | 3 | 1 | 2 | 0 | 2 |
+
+The table describes call analysis. The generic fixture names also produce an
+incomplete master ID correction (overall exit 2). Tests with matching folder
+and master names exercise overall exits 0 and 1, both launchers, all three SQL
+edits, encoding preservation, no-op reruns and recovery from a partial write.
+
+`Test-JiraCase.ps1` checks raw marker text, interactive input, prompt-free
+reports, per-hotfix answers and a second run through the BAT launcher. It
+compares bytes across encodings and line endings for placement above the last
+active `SPOOL OFF`. It covers misleading commands, missing insertion points,
+migration of old EOF markers, concurrent changes, rollback and a combined
+ID correction and JIRA insertion.
+
+`Test-ProhibitedCalls.ps1` exercises the BAT launcher and compares its console
+output with the saved TXT. It covers direct calls in the selected master,
+helper-only calls in both traversal modes, exact filename matching, missing
+and allowed-missing targets, uncalled copies, cycles, and per-hotfix attribution.
+
+`Test-VersionScriptCoverage.ps1` exercises all 31 approved version-script
+prefixes with plain, `c`, and `s` revisions. Its mixed fixture checks that the
+console, TXT, and detailed coverage CSV identify only `jspsql\review_step.sql`.
+Removing that file from the fixture must give zero uncalled files and exit 0.
+
+`Test-CoverageExemptNames.ps1` verifies the supplied 430-name set and exercises
+all 1,290 plain and prefixed forms through the recursive inventory. It also
+checks DAR/OWKF version names, near misses, missing calls, zero-byte files,
+and optional traversal of reachable exempt scripts. Its mixed launcher fixture
+lists only `sql\review_me.sql` and passes once that file is removed.
+
+`Test-OracleSource.ps1` uses disposable Oracle source and an inert client
+stand-in. It checks procedure calls, function declarations, variable statements,
+standalone buffer commands, and nested literal calls after `SET ESCAPE OFF`.
+It records the paths passed to `Read-Script` in both traversal modes. A helper's
+`HOST sqlplus` at line 82 must leave the default run clean and make the nested
+run incomplete. The launcher tests check its location, omitted connection
+arguments, and the absence of client or shell marker files.
 
 `expected-hotfix-one.csv` specifies the exact eligible file rows, direct status,
 nested status, matching method, and counts. Hotfix one's two missing calls are
@@ -44,10 +80,10 @@ confirmation answers must re-prompt. A missing candidate keeps the numbered menu
 
 Normal runs must save exactly one `summary_HOTFIX.txt` per hotfix, with the same
 summary displayed in CMD. Each hotfix gets its own `DATE_TIME_HOTFIX` folder.
-The startup and main summary headings use the requested 83-column asterisk
-boxes. Saved summaries and console output must retain the same section order,
-counts, filenames, and username. The normal summary omits the two general
-incomplete-check notes, while exit codes and detailed diagnostics are retained.
+`Test-ReportLayout.ps1` compares the complete mixed-fixture TXT against the
+redirected BAT output. It checks optional-review counts, correction details,
+warning priority, heading colors, and the report path. A second run retains
+the observations and omits past corrections.
 The harness verifies complete and incomplete counts, the full plain list
 of uncalled files, separate multi-hotfix reports, unreadable masters, and
 the absence of call traces/CSV files by default. Missing required master targets
@@ -65,12 +101,8 @@ retain normal coverage; lookalikes, variables, and unknown suffixes cannot gain
 an exception. Nested calls retain their existing diagnostics. Real CMD runs
 verify exit codes, identical console/TXT sections, and `IgnoredMissing` evidence
 in detailed reference CSVs. Read failures must never report successful presence.
-Normal CMD/TXT summaries must omit ignored-call filenames, the manual-review
-list, and empty-target placeholders while retaining the ignored-call count and
-required missing files with line numbers. Only `START`/`@`/`@@` calls contribute
-to master file-call counts; unsupported command diagnostics stay in detailed
-reports. Unresolved actual script calls retain an incomplete result and a short
-note pointing to the detailed source lines and reasons.
+Allowed absences stay out of optional review. Incomplete runs retain source
+locations and reasons in the console and saved TXT.
 
 Report naming cases cover the exact supplied hotfix name, Toronto daylight and
 standard time, 12-hour AM/PM formatting, and numbered collisions that preserve
@@ -124,14 +156,13 @@ names. The inventory must see final names before resolving master calls. Backups
 Duplicate suffixes and existing destination directories must not overwrite
 anything; unrelated unambiguous suffixes can still be renamed. A `sql` junction
 must not rename an external file. Real CMD runs verify all five resulting names,
-matching console/TXT rename notes, the execution-user header, and quiet reruns.
+matching console/TXT rename notes and quiet reruns.
 
 Zero-byte checks include recursive paths, the selected master, ZIP/DOCX/bundle
 and other extensions excluded from call coverage, and mixed-case `.pl`/`.perl`/
 `.undeploy`/`.txt` exclusions. Nonempty files smaller than 1KB must not count.
 Findings must return exit 1 even when master coverage passes. A complete clean
-scan must say `0KB files were not found`; a skipped directory must not make that
-claim. Original file hashes must remain unchanged by this check.
+scan omits the zero-byte section. A skipped directory must be identified. Original file hashes must remain unchanged by this check.
 
 Documentation cases include the usual pair of DOCX files: the installation
 instructions must retain their name, bytes and modification time while the
