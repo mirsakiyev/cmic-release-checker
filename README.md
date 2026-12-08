@@ -348,9 +348,11 @@ are not followed for renames.
 
 Rename the folder and its master SQL file to the intended hotfix ID before
 running the checker. For example, select `sql\V12-023-2-02-HF-SPH-14.sql` in
-the `V12-023-2-02-HF-SPH-14` folder. The folder supplies the target spelling
-and final build digits, including leading zeros. The master's filename must
-match that ID ignoring case. The compiler ID uses the same prefix with build `01`.
+the `V12-023-2-02-HF-SPH-14` folder. The final build token accepts one or more
+digits followed by an optional ASCII letter. The checker uses the folder's exact
+spelling, including leading zeros and letter case (for example, `05b` or `10B`).
+The master's filename must match that ID ignoring case. The compiler ID uses
+the same prefix with build `01`.
 
 The checker prepares the following changes together:
 

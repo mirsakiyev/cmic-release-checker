@@ -717,7 +717,7 @@ function Update-MasterHotfixId($Audit) {
     $bannerChanged = $false
     $assignmentChanged = $false
     try {
-        $identity = [regex]::Match($target, '(?i)\A(?<prefix>V[0-9]+-(?:[0-9][a-z0-9]*-)+HF-(?:[a-z0-9]+-)+)(?<build>[0-9]+)\z')
+        $identity = [regex]::Match($target, '\A(?<prefix>(?i)V[0-9]+-(?:[0-9][a-z0-9]*-)+HF-(?:[a-z0-9]+-)+)(?<build>[0-9]+[A-Za-z]?)\z')
         if (-not $identity.Success) { throw 'Cannot identify the final hotfix build in the folder name.' }
         if (-not (Test-SamePath ([IO.Path]::GetFileNameWithoutExtension($Audit.Master)) $target)) {
             throw 'Selected master filename does not match the hotfix folder name.'

@@ -3,19 +3,19 @@ Write-Host 'Checking selected master hotfix ID corrections.'
 
 # Keep the compiler's actual banner and the expected output as literal examples.
 # Comparing the entire master also checks the spaces inside the banner and APPEND.
-$compilerId = 'V12-023-2-02-HF-SPH-01'
-$targetId = 'V12-023-2-02-HF-SPH-14'
+$compilerId = 'V12-024-2-02-HF-AMI-01'
+$targetId = 'V12-024-2-02-HF-AMI-10b'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $bannerCases = @(
     @{
         Name = 'compiler'; Occurrences = 1
-        Before = 'PROMPT -- ==  CMiC Software Release v12-023-2                     UIG HOT FIX 01  =='
-        After  = 'PROMPT -- ==  CMiC Software Release v12-023-2                     UIG HOT FIX 14  =='
+        Before = 'PROMPT -- ==  CMiC Software Release v12-024-2                     UIG HOT FIX 01  =='
+        After  = 'PROMPT -- ==  CMiC Software Release v12-024-2                     UIG HOT FIX 10b =='
     },
     @{
         Name = 'tabs'; Occurrences = 3
-        Before = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-023-2`t  UIG`tHOT  FIX`t 01`t ==  "
-        After  = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-023-2`t  UIG`tHOT  FIX`t 14`t ==  "
+        Before = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-024-2`t  UIG`tHOT  FIX`t 01`t ==  "
+        After  = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-024-2`t  UIG`tHOT  FIX`t 10b`t ==  "
     },
     @{ Name = 'absent'; Occurrences = 19; Before = ''; After = '' }
 )
@@ -23,8 +23,9 @@ foreach ($case in $bannerCases) {
     $root = Join-Path $work ("banner-" + $case.Name + '\' + $targetId)
     $sql = [IO.Directory]::CreateDirectory((Join-Path $root 'sql'))
     $master = Join-Path $sql.FullName ($targetId + '.sql')
-    $inputLines = @('-- JIRA HOTFIX CASE is BUILD-12312')
-    $expectedLines = @('-- JIRA HOTFIX CASE is BUILD-12312')
+    $inputLines = @('-- JIRA HOTFIX CASE is BUILD-12312', '@wrong\py_post.pb', '@missing.sql',
+        'PROMPT V12-024-2-02-HF-AMI-010 V12-024-2-02-HF-AMI-01b V12-024-2-02-HF-AMI-01-extra')
+    $expectedLines = $inputLines
     if ($case.Before) {
         $inputLines += $case.Before
         $expectedLines += $case.After
@@ -39,21 +40,25 @@ foreach ($case in $bannerCases) {
     $argsForChecker = @('-HotfixPath', $root, '-MasterPath', $master, '-NonInteractive')
     $label = 'banner-' + $case.Name
     $first = Run-Cli $argsForChecker $label $true
-    Assert-Equal $first.ExitCode 0 "$label completes both required edits"
+    Assert-Equal $first.ExitCode 1 "$label completes correction with two missing calls"
     $expectedBytes = $utf8.GetBytes(($expectedLines -join "`r`n"))
     Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($master))) ([Convert]::ToBase64String($expectedBytes)) "$label preserves every byte outside the intended edits"
     $summary = Get-Content -Raw -LiteralPath $first.SummaryPath
+    $status = 'Check complete. 2 items for optional review.'
+    Assert-True ($summary.Contains($status) -and (Get-Content -Raw -LiteralPath $first.Log).Contains($status)) "$label reports the optional review status in the TXT and console"
+    Assert-True ($summary.Contains('wrong\py_post.pb (master script line 2)') -and $summary.Contains('missing.sql (master script line 3)')) "$label lists both missing calls"
     $unit = if ($case.Occurrences -eq 1) { 'reference' } else { 'references' }
     Assert-True ($summary.Contains("Master SQL: updated $($case.Occurrences) hotfix ID $unit") -and $summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $targetId")) "$label reports the applied changes"
-    Assert-Equal $summary.Contains("UIG HOT FIX: 01 $([char]0x2192) 14") ([bool]$case.Before) "$label shows only a changed banner"
+    Assert-Equal $summary.Contains("UIG HOT FIX: 01 $([char]0x2192) 10b") ([bool]$case.Before) "$label shows only a changed banner"
 
     $hash = (Get-FileHash -LiteralPath $master).Hash
     $time = [IO.File]::GetLastWriteTimeUtc($master)
     $second = Run-Cli $argsForChecker ($label + '-again') $true
-    Assert-Equal $second.ExitCode 0 "$label rerun succeeds"
+    Assert-Equal $second.ExitCode 1 "$label rerun retains the missing calls"
     Assert-Equal (Get-FileHash -LiteralPath $master).Hash $hash "$label rerun preserves the file bytes"
     Assert-Equal ([IO.File]::GetLastWriteTimeUtc($master).Ticks) $time.Ticks "$label rerun skips the write"
-    Assert-True ((Get-Content -Raw -LiteralPath $second.SummaryPath) -notmatch 'Local file changes') "$label rerun reports zero changes"
+    $summary = Get-Content -Raw -LiteralPath $second.SummaryPath
+    Assert-True ($summary.Contains($status) -and $summary -notmatch 'Local file changes') "$label rerun retains both observations and reports zero changes"
 }
 
 $template = @'
@@ -83,6 +88,8 @@ UPDATE da.sysopt
 foreach ($case in @(
     @('V12-023-2-02-HF-SPH-', '14', 65001, $true, ''),
     @('V12-020-2-02N-HF-AMI-', '03', 1252, $false, 'STALE'),
+    @('V12-024-2-02-HF-AMI-', '05b', 1252, $false, 'STALE'),
+    @('V12-024-2-02-HF-AMI-', '01B', 65001, $true, ''),
     @('V12-024-2-02-HF-ALC-', '01', 1200, $true, ''),
     @('V12-023-2-02-HF-XYZ-', '103', 65001, $false, 'V12-023-2-02-HF-XYZ-01')
 )) {
@@ -101,7 +108,7 @@ foreach ($case in @(
     else { $layout = [regex]::Replace($layout.TrimEnd(), '\r?\n', [Environment]::NewLine) }
     $beforeText = $layout.Replace('{mixed}', $compiler.ToLowerInvariant()).Replace('{id}', $compiler).Replace('{build}', '01').Replace('{value}', $oldValue)
     $afterText = $layout.Replace('{mixed}', $id).Replace('{id}', $id).Replace('{build}', $build).Replace('{value}', $id)
-    if ($build -eq '103') { $afterText = $afterText.Replace('103        *', '103       *') }
+    if ($build.Length -eq 3) { $afterText = $afterText.Replace("FIX $build        *", "FIX $build       *") }
     $encoding = [Text.Encoding]::GetEncoding($page)
     [byte[]]$preamble = @()
     if ($bom) { $preamble = $encoding.GetPreamble() }
@@ -144,7 +151,7 @@ foreach ($invalid in @($decoys, ($good + [Environment]::NewLine + $good), ($good
     Assert-Equal $audit.ExitCode 2 'Missing, ambiguous or computed assignments require review'
     Assert-Equal (Get-FileHash -LiteralPath $master).Hash $hash 'No partial banner or ID changes after planning fails'
 }
-foreach ($badName in @('wrong.sql', 'V12-023-2-02-HF-SPH-X')) {
+foreach ($badName in @('wrong.sql', 'V12-023-2-02-HF-SPH-X', 'V12-024-2-02-HF-AMI-10bb', ('V12-024-2-02-HF-AMI-10' + [char]0x212A))) {
     $badFolder = if ($badName -eq 'wrong.sql') { $root } else { Join-Path $work $badName }
     [void][IO.Directory]::CreateDirectory($badFolder)
     $badPath = if ($badName -eq 'wrong.sql') { Join-Path $root $badName } else { Join-Path $badFolder ($badName + '.sql') }
