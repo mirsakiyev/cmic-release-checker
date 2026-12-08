@@ -44,9 +44,13 @@ $script:ExternalCommandPattern = '^(?:HO(?:S(?:T)?)?(?=\s|$)|SQLPLUS(?:\.EXE)?(?
 $script:ExternalCommandNote = 'External command found in source; not executed by Hotfix Checker.'
 $script:VersionScriptName = [regex]::new(
     ('\A(?:DA_(?:BI|CAM|CB|CF|ECMDEV|FCST|FIN|GCS1|GG|HCM|INFRA|JBJCPC|NTGRTN|PC|TOOL|WKF)-' +
-     '|(?:DAR|OWKF)_[A-Z][A-Z0-9]*-|(?:06|11|13|14|15|16|17|18|19|20|21|22|23|24|25))[0-9]+_[0-9]+[cs]?\.sql\z'),
+     '|(?:DAR|OWKF)_[A-Z][A-Z0-9]*-' +
+     '|(?:(?:DAR|OWKF)_)?(?:06|11|1[3-9]|2[0-5]))[0-9]+_[0-9]+[cs]?\.sql\z'),
     'IgnoreCase,CultureInvariant')
-# Exact leaf names that can ship without a master call, grouped by module.
+$script:CoverageExemptSuffix = [regex]::new('-0[1-9]_(?:cf|cmic_bi|cmic_wf|jsd|jsr|uig)\.sql\z', 'IgnoreCase,CultureInvariant')
+$script:CoverageExemptExactNames = [Collections.Generic.HashSet[string]]::new(
+    [string[]]@($script:ProhibitedScriptName, 'arcon.sql', 'aridx.sql', 'pyempimp.ctl', 'sddata_hcm_lovs.sql'), [StringComparer]::OrdinalIgnoreCase)
+# These base names may additionally have one DAR_ or OWKF_ prefix.
 $script:CoverageExemptBaseNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:CoverageExemptBaseNames.UnionWith([string[]](@'
 dbdefine_verify.sql
@@ -143,6 +147,7 @@ $script:AllowedMissingCallTargets = @(
     'sys_multitenant_view.pb'
     'create_z_audit_columns.sql'
     'uig_grants_to_da.sql'
+    'uig_grants_to_jss.sql'
     'da_synonyms_for_uig_obj.sql'
     'sys_create_api.ps'
     'sys_create_api.pb'
@@ -237,8 +242,8 @@ function New-PathMap { return [Collections.Hashtable]::new([StringComparer]::Ord
 function Test-SamePath([string]$Left, [string]$Right) { return [string]::Equals($Left, $Right, [StringComparison]::OrdinalIgnoreCase) }
 
 function Test-CoverageExemptName([string]$Name) {
-    if ($script:CoverageExemptBaseNames.Contains($Name) -or $script:VersionScriptName.IsMatch($Name) -or
-        (Test-SamePath $Name $script:ProhibitedScriptName)) { return $true }
+    if ($script:CoverageExemptExactNames.Contains($Name) -or $script:CoverageExemptBaseNames.Contains($Name) -or
+        $script:VersionScriptName.IsMatch($Name) -or $script:CoverageExemptSuffix.IsMatch($Name)) { return $true }
     foreach ($prefix in @('DAR_', 'OWKF_')) {
         if ($Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
             return $script:CoverageExemptBaseNames.Contains($Name.Substring($prefix.Length))
@@ -907,7 +912,8 @@ function Rename-HotfixDocumentation($Audit) {
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return }
         $documents = @(Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction Stop |
             Where-Object { $_.Extension -ieq '.docx' -and -not $_.Name.StartsWith('~$', [StringComparison]::Ordinal) -and
-                -not [string]::Equals($_.Name, 'Hotfix Installation Instructions for V12C.docx', [StringComparison]::OrdinalIgnoreCase) })
+                -not [string]::Equals($_.Name, 'Hotfix Installation Instructions for V12C.docx', [StringComparison]::OrdinalIgnoreCase) -and
+                -not [string]::Equals($_.Name, 'Hotfix Installation Instructions for Nexus.docx', [StringComparison]::OrdinalIgnoreCase) })
         if (-not $documents.Count) { return }
         if ($documents.Count -gt 1) { throw ('Multiple DOCX files found; cannot choose which to rename: ' + (($documents | ForEach-Object { $_.Name }) -join ', ')) }
         $file = $documents[0]
@@ -1346,9 +1352,10 @@ function Visit-Script($Audit, [string]$Path, [string[]]$Stack, [string]$Chain) {
         # Only literal master calls with a normalized filesystem target qualify.
         # Dynamic/malformed targets and unsupported invocations still need review.
         if ($primary.Direct -and $primary.Status -in @('MissingInHotfix', 'OutsideHotfix') -and
-            $primary.ResolvedPath -and $script:AllowedMissingCallNames.ContainsKey([IO.Path]::GetFileName($primary.ResolvedPath))) {
+            $primary.ResolvedPath -and ($script:AllowedMissingCallNames.ContainsKey([IO.Path]::GetFileName($primary.ResolvedPath)) -or
+                [string]::Equals([IO.Path]::GetExtension($primary.ResolvedPath), '.vwt', [StringComparison]::OrdinalIgnoreCase))) {
             $primary.Status = 'IgnoredMissing'
-            $primary.Notes += ' Missing from hotfix is allowed by AllowedMissingCallTargets.'
+            $primary.Notes += ' This direct master-call target may be absent from the hotfix.'
         }
         $references = @($primary)
         # Direct coverage asks whether the filename is called by the master.
@@ -1488,7 +1495,9 @@ function Invoke-Audit($Audit) {
         }
     }
     $rows = foreach ($file in @($Audit.Files | Sort-Object RelativePath)) {
-        if ($file.Excluded -or $file.ExcludedFromCoverageByName -or (Test-SamePath $file.FullPath $Audit.Master)) { continue }
+        if ($file.Excluded -or $file.ExcludedFromCoverageByName -or (Test-SamePath $file.FullPath $Audit.Master) -or
+            $file.RelativePath.StartsWith('media\java\', [StringComparison]::OrdinalIgnoreCase) -or
+            $file.RelativePath.StartsWith('uig\java\', [StringComparison]::OrdinalIgnoreCase)) { continue }
         $matched = @(); if ($matchesByPath.ContainsKey($file.FullPath)) { $matched = @($matchesByPath[$file.FullPath]) }
         $direct = @($matched | Where-Object { $_.Direct })
         $indirect = @($matched | Where-Object { -not $_.Direct })

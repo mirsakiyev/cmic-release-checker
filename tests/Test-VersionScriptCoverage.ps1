@@ -9,11 +9,14 @@ $versionNames = @(
     }
     foreach ($prefix in $numericPrefixes) {
         foreach ($ending in @('2.sql', '11c.sql', '21S.SQL')) { $prefix + '12345_' + $ending }
+        "dAr_${prefix}0_7S.SQL"
+        "oWkF_${prefix}12345678901_123c.sql"
     }
 )
 $ordinaryNames = @('1286594_4.sql', '2686594_4.sql', 'DA_OTHER-123_1.sql', '2486594.sql',
     '06_2.sql', 'DA_GG41_9.sql', '24-86568_1.sql', 'DA_CAM-1_.sql', 'DA_BI-7_1cs.sql',
-    'prefix2486594_4.sql', '2486594_4.sql.bak')
+    'prefix2486594_4.sql', '2486594_4.sql.bak', 'DAR_121111_1.sql', 'DAR_26_1.sql',
+    'OWKF_24_1.sql', 'DAR_2111_.sql', 'OWKF_24911_1cs.sql', 'DAR_21111_1.sql.bak', 'XOWKF_24911_1.sql')
 $files = @{}
 foreach ($name in ($versionNames + $ordinaryNames)) { $files["package\revisions\$name"] = 'select 1 from dual;' }
 $root = New-TestHotfix "version-names\$id" '-- no calls' $files
@@ -35,6 +38,8 @@ $root = New-TestHotfix "version-mixed\$id" '-- no calls' @{
     'sql\2486568_1.sql' = '-- version'; 'sql\2486594_4.sql' = '-- version'; 'jspsql\2511111_1.sql' = '-- version'
     'sql\DA_BI-888_1.sql' = '-- version'; 'jspsql\DA_GG-41_9.sql' = '-- version'
     'modules\bi\DA_CAM-10098_1c.sql' = '-- version'; 'modules\DA_TOOL-7006_1s.sql' = '-- version'
+    'DAR_211111_1.sql' = '-- version'; 'sql\DAR_211121_1.sql' = '-- version'
+    'other\revisions\DAR_2114411_1.sql' = '-- version'; 'jspsql\OWKF_2491911_1.sql' = '-- version'
     $ordinary = '-- ordinary script'
 }
 $master = Set-TestMasterName $root
@@ -51,7 +56,7 @@ Assert-True ((Get-Content -Raw -LiteralPath $mixed.Log).Contains($summary.TrimEn
 $detail = Run-Cli ($cliArgs + '-DetailedReport') 'version-detail' $true
 Assert-Equal $detail.ExitCode 1 'Detailed mode counts the same finding'
 $detailedText = Get-Content -Raw -LiteralPath $detail.SummaryPath
-Assert-True ($detailedText.Contains('Files not directly referenced: 1') -and $detailedText.Contains('Total files discovered: 9')) 'Detailed TXT reports one uncalled file and includes all files in its inventory total'
+Assert-True ($detailedText.Contains('Files not directly referenced: 1') -and $detailedText.Contains('Total files discovered: 13')) 'Detailed TXT reports one uncalled file and includes all files in its inventory total'
 $coverageCsv = Get-ChildItem -LiteralPath $detail.Folder -Filter '*_files.csv'
 $rows = @(Import-Csv -LiteralPath $coverageCsv.FullName)
 Assert-Equal $rows.Count 1 'Detailed CSV contains only one coverage row'

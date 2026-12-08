@@ -32,7 +32,8 @@ helper-only calls in both traversal modes, exact filename matching, missing
 and allowed-missing targets, uncalled copies, cycles, and per-hotfix attribution.
 
 `Test-VersionScriptCoverage.ps1` exercises all 31 approved version-script
-prefixes with plain, `c`, and `s` revisions. Its mixed fixture checks that the
+prefixes with plain, `c`, and `s` revisions, including numeric IDs of different
+lengths with a single DAR or OWKF prefix. Its mixed fixture checks that the
 console, TXT, and detailed coverage CSV identify only `jspsql\review_step.sql`.
 Removing that file from the fixture must give zero uncalled files and exit 0.
 
@@ -41,6 +42,11 @@ all 1,290 plain and prefixed forms through the recursive inventory. It also
 checks DAR/OWKF version names, near misses, missing calls, zero-byte files,
 and optional traversal of reachable exempt scripts. Its mixed launcher fixture
 lists only `sql\review_me.sql` and passes once that file is removed.
+
+`Test-CoverageDirections.ps1` checks exact names, all six build suffixes for
+`01` through `09`, and root-relative Java directories. It compares real
+console, TXT and CSV output for allowed missing calls, supplied files and
+near misses, and verifies traversal, zero-byte and prohibited-call checks.
 
 `Test-OracleSource.ps1` uses disposable Oracle source and an inert client
 stand-in. It checks procedure calls, function declarations, variable statements,
@@ -92,7 +98,7 @@ Repeated present targets alone still pass normal mode. Detailed-report
 checks explicitly pass `-DetailedReport` and retain their original expectations.
 
 The master call file check follows the existing coverage section in both report
-modes. Cases cover all 93 supplied exception entries, case-insensitive whole
+modes. Cases cover all 94 allowed-missing entries, the VWT extension, case-insensitive whole
 filenames, default `.sql` suffixes, `START`/`@`/`@@`, quoted arguments, explicit
 paths inside and outside the hotfix, and targets with excluded extensions.
 Multiple inventory copies count as one call per source line. Comments, SQL
@@ -164,9 +170,13 @@ and other extensions excluded from call coverage, and mixed-case `.pl`/`.perl`/
 Findings must return exit 1 even when master coverage passes. A complete clean
 scan omits the zero-byte section. A skipped directory must be identified. Original file hashes must remain unchanged by this check.
 
-Documentation cases include the usual pair of DOCX files: the installation
-instructions must retain their name, bytes and modification time while the
-other document is renamed. Tests also cover case-only renames, older hotfix
+Documentation cases pair the Nexus guide with matching MCC-05b and CLD-03
+hotfix documents. Both runs must skip the rename without a documentation
+warning or local file change. With both V12C and Nexus guides present, only a
+misnamed hotfix DOCX is renamed. The tests compare filenames, bytes and
+modification times and check that the second run makes no changes. An ambiguity
+warning must list both eligible documents, including a similarly named Nexus
+addendum. Tests also cover case-only renames, older hotfix
 numbers, already matching names, Office lock files, nested documents, multiple
 candidates, destination directories, and junctions. Empty renamed DOCX files
 must appear in zero-byte output under their final name. Real CMD and detailed

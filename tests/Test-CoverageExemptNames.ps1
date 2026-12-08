@@ -21,7 +21,7 @@ foreach ($name in $names) {
 Assert-Equal $forms.Count 1290 'Every approved filename has three distinct forms'
 $nearMisses = @('OWKF_JSR_NEW.vw', 'DAR_ai_custom.tab', 'DAR_OWKF_ai.syn', 'OWKF_OWF_MONITOR.pb',
     'OWKF_ECMDEV.sql', 'DAR_CF-38207_1x.sql', 'DAR_CF-38207_1sc.sql', 'DAR_1CF-38_1.sql',
-    'DAR_DA_BI-888_1.sql', 'OWKF_0612345_2.sql', 'DARai.syn', 'OWKF_ai#.vw.bak')
+    'DAR_DA_BI-888_1.sql', 'DAR_OWKF_0612345_2.sql', 'DARai.syn', 'OWKF_ai#.vw.bak')
 $otherFiles = @{ 'modules\dar_A1-7_22S.SQL' = '-- version' }
 foreach ($name in $nearMisses) { $otherFiles["modules\$name"] = '-- ordinary file' }
 $root = New-TestHotfix "coverage-table\$id" '-- no calls' ($forms + $otherFiles)

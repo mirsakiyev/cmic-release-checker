@@ -42,9 +42,9 @@ Add-Content -LiteralPath $master -Encoding UTF8 -Value @('START bpbanks.vwt;', '
 $detail = Run-Cli ($cliArgs + '-DetailedReport') 'layout-repeat-missing' $true
 Assert-Equal $detail.ExitCode 1 'Repeated missing targets retain the findings exit code'
 $summary = Get-Content -Raw -LiteralPath $detail.SummaryPath
-$rows = @('Master calls with no matching file (3)', '  example_patch_step.sql (master script line 7)',
-    '  bpbanks.vwt (master script line 9)', '  example_patch_step.sql (master script line 10)', '', '') -join $nl
-Assert-True ($summary.Contains($rows)) 'The TXT has one row per call in master line order, including repeated targets'
+$rows = @('Master calls with no matching file (2)', '  example_patch_step.sql (master script line 7)',
+    '  example_patch_step.sql (master script line 10)', '', '') -join $nl
+Assert-True ($summary.Contains($rows) -and -not $summary.Contains('bpbanks.vwt')) 'The TXT lists the repeated required call in master line order and omits the allowed VWT absence'
 Assert-True ((Get-Content -Raw -LiteralPath $detail.Log).Contains($summary.TrimEnd())) 'The console prints the same rows as the TXT'
 $references = Import-Csv -LiteralPath (Get-ChildItem -LiteralPath $detail.Folder -Filter '*_references.csv').FullName
 Assert-Equal ($references | Where-Object { $_.LineNumber -eq '10' }).SourceText 'STA "example_patch_step.sql" tenant1;' 'The reference CSV retains the original call with its arguments'

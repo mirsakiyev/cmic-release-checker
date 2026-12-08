@@ -86,6 +86,11 @@ function Fixture-Hashes {
         $_.FullName + ' ' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     })) -join "`n"
 }
+function Get-TestDocxState([string[]]$Paths) {
+    return @(Get-ChildItem -LiteralPath $Paths -File -Filter '*.docx' | Sort-Object Name | ForEach-Object {
+        $_.Name + ' ' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash + ' ' + $_.LastWriteTimeUtc.Ticks
+    }) -join "`n"
+}
 function Run-Interactive([string]$Entry, [string[]]$InputLines, [string]$Name, [bool]$Batch = $false,
     [switch]$VerifyKeepOpen, [string]$ReportOverride = '', [switch]$NoFinalPause, [switch]$Nested, [switch]$Detailed, [switch]$StrictUtf8, [string]$EncodingMode) {
     $info = New-Object Diagnostics.ProcessStartInfo
@@ -158,6 +163,7 @@ try {
     & { . (Join-Path $testRoot 'Test-MasterCorrection.ps1') }
     & { . (Join-Path $testRoot 'Test-ProhibitedCalls.ps1') }
     & { . (Join-Path $testRoot 'Test-VersionScriptCoverage.ps1') }
+    & { . (Join-Path $testRoot 'Test-CoverageDirections.ps1') }
     Write-Host 'Checking zero-byte files and documentation names.'
     $zeroPaths = @('sql\empty.sql', 'data\zero.dat', 'archives\empty.zip', 'payload\empty.bundle', 'docs\empty.docx', 'data\empty.properties', 'scripts\support.pl.bak')
     $ignoredZeroPaths = @('scripts\support.PL', 'scripts\support.PERL', 'scripts\support.UNDEPLOY', 'docs\notes.TxT')
@@ -193,10 +199,26 @@ try {
     Assert-Equal $emptyMasterAudit.ZeroByteFiles[0].RelativePath 'sql\master.sql' 'An empty master is named in the zero-byte results'
     Assert-Equal $emptyMasterAudit.AnalysisExitCode 1 'An empty master cannot produce a clean completed run'
 
-    $docHotfix = 'V12-023-2-02-HF-ALC-02'
-    $docRoot = New-TestHotfix $docHotfix '@keep.pdf' @{
+    foreach ($matchingId in @('V12-024-2-02-HF-MCC-05b', 'V12-024-2-HF-CLD-03')) {
+        $matchingRoot = New-TestHotfix $matchingId 'select 1 from dual;' @{
+            'documentation\Hotfix Installation Instructions for Nexus.docx' = 'Nexus installation guide.'
+            ("documentation\$matchingId.docx") = 'Hotfix notes.'
+        }
+        $matchingMaster = Set-TestMasterName $matchingRoot
+        $matchingDocs = Join-Path $matchingRoot 'documentation'
+        $matchingBefore = Get-TestDocxState $matchingDocs
+        $matchingAudit = New-Audit $matchingRoot $matchingMaster (Split-Path -Parent $matchingMaster) $false
+        Invoke-Audit $matchingAudit
+        Assert-Equal $matchingAudit.DocumentationNote '' "No documentation warning or rename for $matchingId"
+        Assert-True ((Get-Summary $matchingAudit) -notmatch 'Local file changes') "No local file change is reported for $matchingId"
+        Assert-Equal (Get-TestDocxState $matchingDocs) $matchingBefore "Both documents keep their names, bytes and timestamps for $matchingId"
+    }
+
+    $docHotfix = 'V12-024-2-02-HF-MCC-05b'
+    $docRoot = New-TestHotfix (Join-Path 'Both guides' $docHotfix) '@keep.pdf' @{
         'documentation\V12-023-2-02-HF-ALC-01.docx' = 'placeholder'
         'documentation\Hotfix Installation Instructions for V12C.docx' = 'Preserve installation instructions.'
+        'documentation\Hotfix Installation Instructions for Nexus.docx' = 'Preserve Nexus instructions.'
         'documentation\sub\keep.docx' = 'Nested document; do not rename.'
         'documentation\~$Office.docx' = 'Office lock file; do not rename.'
         'documentation\keep.pdf' = 'A different document type.'
@@ -205,9 +227,9 @@ try {
     [IO.File]::WriteAllBytes($oldDoc, [byte[]]@(80,75,3,4,0,255,13,10,127))
     $docHash = (Get-FileHash -LiteralPath $oldDoc -Algorithm SHA256).Hash
     $docTime = [IO.File]::GetLastWriteTimeUtc($oldDoc).Ticks
-    $instructionsFile = Join-Path $docRoot 'documentation\Hotfix Installation Instructions for V12C.docx'
-    $instructionsHash = (Get-FileHash -LiteralPath $instructionsFile -Algorithm SHA256).Hash
-    $instructionsTime = [IO.File]::GetLastWriteTimeUtc($instructionsFile).Ticks
+    $guides = @((Join-Path $docRoot 'documentation\Hotfix Installation Instructions for V12C.docx'),
+                (Join-Path $docRoot 'documentation\Hotfix Installation Instructions for Nexus.docx'))
+    $guidesBefore = Get-TestDocxState $guides
     $docAudit = Audit-Path $docRoot
     $newDoc = Join-Path $docRoot ('documentation\' + $docHotfix + '.docx')
     Assert-Equal $docAudit.AnalysisExitCode 0 'A documentation rename completes without a coverage finding'
@@ -215,16 +237,21 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $oldDoc)) 'The previous documentation name is removed'
     Assert-Equal (Get-FileHash -LiteralPath $newDoc -Algorithm SHA256).Hash $docHash 'DOCX binary contents remain byte-for-byte identical'
     Assert-Equal ([IO.File]::GetLastWriteTimeUtc($newDoc).Ticks) $docTime 'DOCX renaming preserves its modification time'
-    Assert-True (Test-Path -LiteralPath $instructionsFile -PathType Leaf) 'Installation instructions retain their original filename'
-    Assert-Equal (Get-FileHash -LiteralPath $instructionsFile -Algorithm SHA256).Hash $instructionsHash 'Installation instructions retain their exact contents'
-    Assert-Equal ([IO.File]::GetLastWriteTimeUtc($instructionsFile).Ticks) $instructionsTime 'Installation instructions retain their modification time'
+    Assert-Equal (Get-TestDocxState $guides) $guidesBefore 'Both installation guides retain their names, contents and modification times'
     Assert-True ($docAudit.ByPath.ContainsKey($newDoc) -and -not $docAudit.ByPath.ContainsKey($oldDoc)) 'The inventory contains the final documentation name'
     Assert-True ((Get-Summary $docAudit) -match 'Documentation renamed:') 'An actual documentation rename is recorded in the summary'
     Assert-True (Test-Path -LiteralPath (Join-Path $docRoot 'documentation\sub\keep.docx')) 'Nested DOCX files keep their names'
     Assert-True (Test-Path -LiteralPath (Join-Path $docRoot 'documentation\~$Office.docx')) 'Office lock files are not documentation rename candidates'
-    Assert-True ([string]::IsNullOrEmpty((Audit-Path $docRoot).DocumentationNote)) 'Already matching documentation is skipped without redundant output'
-    Assert-Equal ([IO.File]::GetLastWriteTimeUtc($newDoc).Ticks) $docTime 'An already matching document keeps its modification time'
-    $instructionsOnlyRoot = New-TestHotfix 'Instructions-only documentation' 'select 1 from dual;' @{ 'documentation\hotfix installation instructions for v12c.DOCX' = 'Keep these instructions.' }
+    $docFolder = Join-Path $docRoot 'documentation'
+    $renamedState = Get-TestDocxState $docFolder
+    $rerun = Audit-Path $docRoot
+    Assert-Equal $rerun.DocumentationNote '' 'Already matching documentation is skipped without redundant output'
+    Assert-True ((Get-Summary $rerun) -notmatch 'Local file changes') 'The second run reports no local file changes'
+    Assert-Equal (Get-TestDocxState $docFolder) $renamedState 'The second run preserves all DOCX names, bytes and modification times'
+    $instructionsOnlyRoot = New-TestHotfix 'Instructions-only documentation' 'select 1 from dual;' @{
+        'documentation\hotfix installation instructions for v12c.DOCX' = 'Keep V12C instructions.'
+        'documentation\hotfix installation instructions for NEXUS.DOCX' = 'Keep Nexus instructions.'
+    }
     $instructionsOnlyAudit = Audit-Path $instructionsOnlyRoot
     Assert-Equal $instructionsOnlyAudit.AnalysisExitCode 0 'Instructions are excluded from rename candidates ignoring case'
     Assert-True ([string]::IsNullOrEmpty($instructionsOnlyAudit.DocumentationNote)) 'An instructions-only folder does not trigger a rename or error'
@@ -234,14 +261,19 @@ try {
     Assert-Equal (Get-ChildItem -LiteralPath (Join-Path $caseDocRoot 'documentation') -File).Name ($caseDocHotfix + '.docx') 'Documentation name and extension use the exact target casing'
     $docConflictHotfix = 'V12-023-2-02-HF-ALC-04'
     $docConflictRoot = New-TestHotfix $docConflictHotfix 'select 1 from dual;' @{
-        'documentation\old.docx' = 'Preserve the old document.'
+        'documentation\Hotfix Installation Instructions for Nexus.docx' = 'Installation guide.'
+        'documentation\Hotfix Installation Instructions for V12C.docx' = 'Installation guide.'
+        'documentation\Hotfix Installation Instructions for Nexus Addendum.docx' = 'Eligible document with a similar name.'
         ('documentation\' + $docConflictHotfix + '.docx') = 'Preserve the target document.'
     }
-    $docConflictBefore = @(Get-ChildItem -LiteralPath (Join-Path $docConflictRoot 'documentation') -File | Sort-Object Name | ForEach-Object { $_.Name + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join '|'
+    $conflictFolder = Join-Path $docConflictRoot 'documentation'
+    $docConflictBefore = Get-TestDocxState $conflictFolder
     $docConflictAudit = Audit-Path $docConflictRoot
     Assert-Equal $docConflictAudit.AnalysisExitCode 2 'Multiple documentation candidates are reported without guessing or overwriting'
     Assert-True ($docConflictAudit.DocumentationNote -match 'Multiple DOCX files') 'The documentation ambiguity is explained in the summary'
-    Assert-Equal (@(Get-ChildItem -LiteralPath (Join-Path $docConflictRoot 'documentation') -File | Sort-Object Name | ForEach-Object { $_.Name + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join '|') $docConflictBefore 'All conflicting documentation files keep their names and bytes'
+    $listedCandidates = ($docConflictAudit.DocumentationNote -split ': ')[-1] -split ', ' | Sort-Object
+    Assert-Equal ($listedCandidates -join ', ') ("Hotfix Installation Instructions for Nexus Addendum.docx, $docConflictHotfix.docx") 'The warning lists exactly the two eligible documents'
+    Assert-Equal (Get-TestDocxState $conflictFolder) $docConflictBefore 'All conflicting documentation files keep their names, bytes and modification times'
     $emptyDocHotfix = 'V12-023-2-02-HF-ALC-05'
     $emptyDocRoot = New-TestHotfix $emptyDocHotfix 'select 1 from dual;' @{ 'documentation\old.docx' = 'placeholder' }
     [IO.File]::WriteAllBytes((Join-Path $emptyDocRoot 'documentation\old.docx'), [byte[]]@())
@@ -801,12 +833,12 @@ die "Installer content must never execute";
     Assert-Equal $second.References[0].Status 'MissingInHotfix' 'Another hotfix cannot satisfy a missing call'
 
     Write-Host 'Checking master calls against the hotfix inventory and allowed missing targets.'
-    Assert-Equal $script:AllowedMissingCallTargets.Count 93 'All supplied exception entries are included'
+    Assert-Equal $script:AllowedMissingCallTargets.Count 94 'All supplied exception entries are included'
     $allowedMaster = ($script:AllowedMissingCallTargets | ForEach-Object { 'START ' + $_.ToUpperInvariant() }) -join "`n"
     $allowedRoot = New-TestHotfix 'Allowed missing targets\V12-023-2-02-HF-TEST-03' $allowedMaster @{}
     $allowedAudit = Audit-Path $allowedRoot
     Assert-Equal $allowedAudit.AnalysisExitCode 0 'A hotfix containing only allowed missing calls has no findings'
-    Assert-Equal $allowedAudit.Counts['Allowed missing calls ignored'] 93 'Every supplied exception is recognized ignoring case'
+    Assert-Equal $allowedAudit.Counts['Allowed missing calls ignored'] 94 'Every supplied exception is recognized ignoring case'
     Assert-Equal $allowedAudit.Counts['Required calls missing files'] 0 'Allowed absences are not required missing files'
     Assert-Equal $allowedAudit.Counts['Calls with files present'] 0 'Ignored absences are never counted as present'
     Assert-Equal $allowedAudit.Rows.Count 0 'Ignored calls do not create imaginary inventory files'
@@ -1197,8 +1229,8 @@ start support.txt
     $allowedDetailedRun = Run-Cli @('-HotfixPath', $allowedRoot, '-MasterPath', $allowedMasterPath, '-DetailedReport') 'allowed-details'
     Assert-Equal $allowedDetailedRun.ExitCode 0 'Allowed missing calls also pass in detailed mode'
     $allowedCsv = @(Import-Csv -LiteralPath (Join-Path $allowedDetailedRun.Folder ('01_' + (Split-Path -Leaf $allowedRoot) + '_references.csv')))
-    Assert-Equal @($allowedCsv | Where-Object { $_.Status -eq 'IgnoredMissing' }).Count 93 'Detailed references retain allowed-call evidence with a distinct status'
-    Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath) -match 'Allowed missing calls ignored: 93') 'Detailed text includes the allowed-missing count'
+    Assert-Equal @($allowedCsv | Where-Object { $_.Status -eq 'IgnoredMissing' }).Count 94 'Detailed references retain allowed-call evidence with a distinct status'
+    Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath) -match 'Allowed missing calls ignored: 94') 'Detailed text includes the allowed-missing count'
     Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath) -notmatch 'Ignored missing calls \(allowed list\):') 'Detailed text also omits the repeated ignored-call list'
     $ansiMasterPath = Set-TestMasterName $ansiRoot
     $ansiAutoRun = Run-Cli @('-HotfixPath', $ansiRoot, '-MasterPath', $ansiMasterPath, '-NonInteractive') 'ansi-auto-cmd' $true

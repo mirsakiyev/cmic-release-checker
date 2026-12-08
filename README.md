@@ -6,7 +6,7 @@ hotfix folder. Before checking calls, it corrects the generated hotfix ID in the
 selected master SQL script. It also synchronizes the installer's `my $hotfix` value with the
 hotfix folder name and renames the five supported Perl/undeploy scripts inside
 `sql` to match that name. It also checks for zero-byte files and renames the
-hotfix DOCX in `documentation`, preserving the installation instructions.
+hotfix DOCX in `documentation`, preserving the V12C and Nexus installation guides.
 The BAT launcher starts the adjacent checker in Windows PowerShell. Interactive,
 command-line, and CSV selections all use the same file audit. It reads SQL,
 PL/SQL, hooks, and deployment scripts as data. It never runs them, launches a
@@ -120,7 +120,7 @@ Windows PowerShell 5.1 is required; no additional tools or modules are needed.
   it does not establish which copy SQL*Plus executes. Extensionless calls assume
   `.sql`.
 - Direct-call coverage excludes the selected master, every copy of the prohibited
-  script, the version scripts and exact filenames described below, and files
+  script, the filenames and directories described below, and files
   ending in `.ear`, `.java`, `.war`, `.bc`, `.zip`, `.docx`, `.wft`, `.perl`, `.pl`,
   `.txt`, `.cmd`, `.sh`, `.bat`, `.undeploy`, `.properties`, `.jar`, or `.deploy`. These exclusions ignore case.
 - Calls with explicit paths use exact path matching. `START`/`@` paths use the
@@ -155,7 +155,7 @@ underscore, one or more revision digits, an optional single `c` or `s`, and `.sq
 | Format | Approved prefixes | Examples |
 | --- | --- | --- |
 | DA prefix, hyphen, then one or more digits | `DA_BI`, `DA_CAM`, `DA_CB`, `DA_CF`, `DA_ECMDEV`, `DA_FCST`, `DA_FIN`, `DA_GCS1`, `DA_GG`, `DA_HCM`, `DA_INFRA`, `DA_JBJCPC`, `DA_NTGRTN`, `DA_PC`, `DA_TOOL`, `DA_WKF` | `DA_BI-888_1.sql`, `DA_CAM-10098_1c.sql`, `DA_TOOL-7006_1s.sql` |
-| Two-digit prefix immediately followed by one or more digits | `06`, `11`, `13`, `14`, `15`, `16`, `17`, `18`, `19`, `20`, `21`, `22`, `23`, `24`, `25` | `0612345_2.sql`, `2486594_4.sql`, `2511111_1.sql` |
+| Optional single `DAR_` or `OWKF_`, then a two-digit prefix and one or more additional digits | `06`, `11`, or `13` through `25` | `0612345_2.sql`, `DAR_2486594_4.sql`, `OWKF_135_12s.sql` |
 | Prefix, module, hyphen, then one or more digits | `DAR_`, `OWKF_` followed by a module starting with a letter and containing only letters and digits | `OWKF_ECMDEV-15974_1c.sql`, `DAR_CF-38207_1.sql` |
 
 These files stay in the inventory. The checker still reports an empty version
@@ -164,7 +164,7 @@ it follows resolved references in version scripts normally. Names such as `12865
 `2686594_4.sql`, `DA_OTHER-123_1.sql`, and `2486594.sql` still require a
 direct master call.
 
-### Exact filenames that can ship without a master call
+### Other files that can ship without a master call
 
 `$script:CoverageExemptBaseNames` in `Hotfix-Checker.ps1` contains 430 base
 filenames. Each qualifies as written or with one leading `DAR_` or `OWKF_`.
@@ -173,10 +173,18 @@ Examples include `ai.syn`, `DAR_ai#.vw`, `OWKF_JSR_JC.vw`, and
 `DAR_dbdefine_verify_HF2.sql`. Names such as `OWKF_JSR_NEW.vw`,
 `DAR_ai_custom.tab`, and `DAR_OWKF_ai.syn` still need a direct master call.
 
+The checker also skips the following when looking for uncalled files. All
+comparisons ignore case.
+
+- The exact filenames `arcon.sql`, `aridx.sql`, `pyempimp.ctl`, and `sddata_hcm_lovs.sql`.
+- Filenames ending in `-NN_cf.sql`, `-NN_cmic_bi.sql`, `-NN_cmic_wf.sql`,
+  `-NN_jsd.sql`, `-NN_jsr.sql`, or `-NN_uig.sql`, with `NN` from `01` through `09`.
+- Files anywhere under the hotfix root's `media\java\` and `uig\java\`
+  directories. Sibling directories such as `media\javascript\` retain normal coverage.
+
 These exemptions apply only to direct-call coverage. The inventory, zero-byte
 check, and nested traversal use the actual filenames. A call to `DAR_ai.syn`
 still counts as missing if the package contains only `ai.syn` or `OWKF_ai.syn`.
-The separate allowed-missing list continues to govern absent targets.
 
 ## Master calls missing from the hotfix
 
@@ -188,15 +196,13 @@ copies. Missing required calls include the target and master line number.
 Explicit paths must match their path within the hotfix; targets outside the
 hotfix also count as absent from it. External locations are never searched.
 
-The separate `$script:AllowedMissingCallTargets` list near the top of
-`Hotfix-Checker.ps1` contains all 93 supplied exception entries. Edit that list to
-maintain the exceptions. It matches whole filenames ignoring case, including
-path-qualified calls. Extensionless calls such as `ptfcompx` assume `.sql`.
-The same exceptions apply to `START`, `@`, and `@@` master calls. A listed
-target absent from the hotfix contributes to the detailed **Allowed missing calls ignored** count
-and does not fail the file-presence check. The ignored filenames are not printed in
-the summary. A listed file supplied in the hotfix is checked normally, including
-whether it has a master call.
+For direct `START`, `@`, and `@@` master calls, an absent target may have the
+extension `.vwt` or an exact filename in `$script:AllowedMissingCallTargets`,
+including `uig_grants_to_jss.sql`. The checker compares the normalized target
+ignoring case, including for path-qualified calls. Extensionless calls such as
+`ptfcompx` assume `.sql`. Allowed absences contribute to the detailed **Allowed
+missing calls ignored** count and stay out of optional review. A supplied file
+still follows the ordinary uncalled-file rules.
 
 Comments, output text, and SQL string literals do not count as calls. Dynamic or
 malformed targets, unsupported invocations, and unknown suffixes still require
@@ -288,24 +294,27 @@ claiming that no zero-byte files exist. This check does not modify any files.
 
 ## Documentation filename
 
-The checker looks directly inside `HOTFIX\documentation` and leaves
-`Hotfix Installation Instructions for V12C.docx` unchanged, including its
-filename, contents, and modification time. This exclusion ignores case.
-Office `~$` lock files and documents in subfolders are not rename candidates.
+The checker looks directly inside `HOTFIX\documentation`. It skips these exact
+filenames, ignoring case, even when both guides are present.
 
-The other DOCX is renamed to `HOTFIX.docx`. For example, inside
-`V12-023-2-02-HF-ALC-02\documentation`, an older hotfix document becomes
-`V12-023-2-02-HF-ALC-02.docx`. The old document can have a different hotfix or
-build number. The folder's exact casing and lowercase `.docx` are used.
+- `Hotfix Installation Instructions for V12C.docx`
+- `Hotfix Installation Instructions for Nexus.docx`
 
-The rename preserves document contents and modification time. Already matching
-names are skipped; only an actual change is noted in the summary. A missing
-documentation folder or an absent hotfix DOCX is skipped. If multiple DOCX files
-remain after the exclusions, or the destination exists, nothing is overwritten
-and the run reports the reason with exit code `2`. Symbolic links and junctions
-are not followed. Renaming happens before inventory, so the file checks see the
-final name. Empty DOCX files, including the installation instructions, still
-count in the separate 0KB check.
+Both guides keep their names, contents, and modification times. The checker also
+skips Office `~$` lock files and documents in subfolders.
+
+If one eligible DOCX remains, the checker renames it using the full hotfix folder
+name and lowercase `.docx`. For example, an older document in
+`V12-024-2-02-HF-MCC-05b\documentation` becomes `V12-024-2-02-HF-MCC-05b.docx`.
+The rename preserves contents and modification time. An exact match, a folder
+containing only guides, or a missing documentation folder produces no rename or
+local file change entry.
+
+If multiple candidates remain, the incomplete-check warning lists those filenames
+and the run returns exit code `2`. A destination conflict also produces an
+incomplete result. The checker skips symbolic links and junctions. Renaming
+happens before inventory, so the file checks see the final name. Empty DOCX
+files, including either guide, still count in the separate 0KB check.
 
 ## Hotfix script filenames
 
@@ -513,10 +522,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-Checker.ps1
 Tests cover parsing, direct versus indirect calls, exclusions, safe reports,
 matching CMD/TXT summaries, separate reports for multiple hotfixes, error handling, and
 keeping the interactive window open. They also cover missing master targets,
-all 93 exception entries, exact filename matching, and independent results for
+the allowed-missing rules, exact filename matching, and independent results for
 the two checks, report naming/collisions, installer edits with encoding,
 line-ending, and no-op preservation, and hook renames with case normalization,
 content preservation, and conflict handling. Further cases verify recursive
 zero-byte results, the four ignored extensions, and DOCX renames that preserve
-the installation instructions. See `tests\README.md`. Generated test
+the V12C and Nexus installation guides. See `tests\README.md`. Generated test
 reports stay under `tests\.work`, outside the fixture hotfixes.
