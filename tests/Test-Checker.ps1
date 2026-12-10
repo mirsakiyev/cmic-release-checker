@@ -833,12 +833,12 @@ die "Installer content must never execute";
     Assert-Equal $second.References[0].Status 'MissingInHotfix' 'Another hotfix cannot satisfy a missing call'
 
     Write-Host 'Checking master calls against the hotfix inventory and allowed missing targets.'
-    Assert-Equal $script:AllowedMissingCallTargets.Count 94 'All supplied exception entries are included'
+    Assert-Equal $script:AllowedMissingCallTargets.Count 97 'All supplied exception entries are included'
     $allowedMaster = ($script:AllowedMissingCallTargets | ForEach-Object { 'START ' + $_.ToUpperInvariant() }) -join "`n"
     $allowedRoot = New-TestHotfix 'Allowed missing targets\V12-023-2-02-HF-TEST-03' $allowedMaster @{}
     $allowedAudit = Audit-Path $allowedRoot
     Assert-Equal $allowedAudit.AnalysisExitCode 0 'A hotfix containing only allowed missing calls has no findings'
-    Assert-Equal $allowedAudit.Counts['Allowed missing calls ignored'] 94 'Every supplied exception is recognized ignoring case'
+    Assert-Equal $allowedAudit.Counts['Allowed missing calls ignored'] $script:AllowedMissingCallTargets.Count 'Every supplied exception is recognized ignoring case'
     Assert-Equal $allowedAudit.Counts['Required calls missing files'] 0 'Allowed absences are not required missing files'
     Assert-Equal $allowedAudit.Counts['Calls with files present'] 0 'Ignored absences are never counted as present'
     Assert-Equal $allowedAudit.Rows.Count 0 'Ignored calls do not create imaginary inventory files'
@@ -1229,8 +1229,8 @@ start support.txt
     $allowedDetailedRun = Run-Cli @('-HotfixPath', $allowedRoot, '-MasterPath', $allowedMasterPath, '-DetailedReport') 'allowed-details'
     Assert-Equal $allowedDetailedRun.ExitCode 0 'Allowed missing calls also pass in detailed mode'
     $allowedCsv = @(Import-Csv -LiteralPath (Join-Path $allowedDetailedRun.Folder ('01_' + (Split-Path -Leaf $allowedRoot) + '_references.csv')))
-    Assert-Equal @($allowedCsv | Where-Object { $_.Status -eq 'IgnoredMissing' }).Count 94 'Detailed references retain allowed-call evidence with a distinct status'
-    Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath) -match 'Allowed missing calls ignored: 94') 'Detailed text includes the allowed-missing count'
+    Assert-Equal @($allowedCsv | Where-Object { $_.Status -eq 'IgnoredMissing' }).Count $script:AllowedMissingCallTargets.Count 'Detailed references retain allowed-call evidence with a distinct status'
+    Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath).Contains("Allowed missing calls ignored: $($script:AllowedMissingCallTargets.Count)")) 'Detailed text includes the allowed-missing count'
     Assert-True ((Get-Content -Raw -LiteralPath $allowedDetailedRun.SummaryPath) -notmatch 'Ignored missing calls \(allowed list\):') 'Detailed text also omits the repeated ignored-call list'
     $ansiMasterPath = Set-TestMasterName $ansiRoot
     $ansiAutoRun = Run-Cli @('-HotfixPath', $ansiRoot, '-MasterPath', $ansiMasterPath, '-NonInteractive') 'ansi-auto-cmd' $true

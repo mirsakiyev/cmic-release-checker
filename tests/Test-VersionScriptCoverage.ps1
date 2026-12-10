@@ -1,12 +1,15 @@
 # Run by Test-Checker.ps1 with its temporary hotfixes and BAT launcher.
 Write-Host 'Checking version script exclusions from direct master coverage.'
 $id = 'V12-023-2-02-HF-TEST-14'
-$daPrefixes = @('BI', 'CAM', 'CB', 'CF', 'ECMDEV', 'FCST', 'FIN', 'GCS1', 'GG', 'HCM', 'INFRA', 'JBJCPC', 'NTGRTN', 'PC', 'TOOL', 'WKF')
+$modules = @('BI', 'CAM', 'CB', 'CF', 'ECMDEV', 'FCST', 'FIN', 'GCS1', 'GG', 'HCM', 'INFRA', 'JBJCPC', 'NTGRTN', 'PC', 'TOOL', 'WKF')
 $numericPrefixes = @('06', '11', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25')
 $versionNames = @(
-    foreach ($prefix in $daPrefixes) {
-        foreach ($ending in @('9.sql', '10C.SQL', '22s.sql')) { "da_$prefix-7_$ending" }
+    foreach ($module in $modules) {
+        foreach ($ending in @('9.sql', '10C.SQL', '22s.sql')) { "da_$module-7_$ending" }
+        'UIG_{0}_13155.upd' -f $module
+        'UIG_{0}_13155_1.upd' -f $module
     }
+    'uig_tool_42_12.UPD'
     foreach ($prefix in $numericPrefixes) {
         foreach ($ending in @('2.sql', '11c.sql', '21S.SQL')) { $prefix + '12345_' + $ending }
         "dAr_${prefix}0_7S.SQL"

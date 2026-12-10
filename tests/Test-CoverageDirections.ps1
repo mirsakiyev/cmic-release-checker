@@ -5,6 +5,11 @@ $nl = [Environment]::NewLine
 $files = @{
     'ArCoN.SQL' = '-- root'; 'sql\aRidx.sQl' = '-- index'
     'load\PyEmpImp.CTL' = 'control'; 'other\SdData_Hcm_Lovs.SQL' = '-- data'
+    'root.ctl' = 'control'; 'load\deep\other_pyempimp.CtL' = 'control'
+    'other\JCCON.SQL' = '-- constraint'; 'sql\apidx.sql' = '-- index'; 'jcidx.sql' = '-- index'
+    'other\cmic_dummy_row_tn.TAB' = '-- table'; 'nested\tables\CMIC_CLIENT_LICENSE_POOL_TN.tab' = '-- table'
+    'UIG_CAM_13155.upd' = '-- version'; 'modules\cam\uig_cam_13155_1.UPD' = '-- version'
+    'modules\UIG_FIN_24537.upd' = '-- version'; 'uig\Uig_Fin_00042_12.UpD' = '-- version'
     'MeDia\JaVa\root.dat' = 'data'; 'MeDia\JaVa\sub\helper.sql' = "@@absent/view.vwt`n@@absent/uig_grants_to_jss.sql"
     'UiG\jAvA\root.dat' = 'data'; 'UiG\jAvA\deep\tree\resource.xml' = 'data'
     'sql\supplied\found.vwt' = '-- view'; 'sql\supplied\uig_grants_to_jss.sql' = '-- grants'
@@ -13,6 +18,7 @@ foreach ($module in @('cf', 'CMIC_bi', 'cmic_WF', 'jsd', 'JSR', 'UiG')) {
     foreach ($build in 1..9) { $files[('release\patch-{0:00}_{1}.SQL' -f $build, $module)] = '-- release' }
 }
 $calls = @('START "missing folder/absent.VwT" arg', '@@absent\UiG_GrAnTs_To_JsS',
+    'START "missing folder/IMG_DEBUG_CONFIGURATION.TRG"', '@absent/UE_MAINTAIN.PB', '@@absent\Ue_Maintain.Ps',
     '@../MEDIA/JAVA/sub/HELPER.sql', '@@SUPPLIED/FOUND.VWT', '@@supplied/UIG_GRANTS_TO_JSS.SQL')
 $root = New-TestHotfix "directions-clean\$id" ($calls -join $nl) $files
 $master = Set-TestMasterName $root
@@ -24,12 +30,18 @@ Assert-Equal (Get-Content -Raw -LiteralPath $clean.SummaryPath).TrimEnd() $expec
 Assert-True ((Get-Content -Raw -LiteralPath $clean.Log).Contains($expected)) 'Console prints the clean report'
 
 $ordinary = @('MeDia\javascript\check.sql', 'other\media\java\check.sql', 'UiG\java2\data.xml',
-    'sql\DAR_arcon.sql', 'sql\aridx.sql.bak', 'sql\other_pyempimp.ctl', 'sql\sddata_hcm_lovs2.sql',
+    'sql\DAR_arcon.sql', 'sql\aridx.sql.bak', 'sql\sample.ctl.bak', 'sql\sddata_hcm_lovs2.sql',
+    'sql\DAR_jccon.sql', 'sql\apidx2.sql', 'sql\cmic_dummy_row_tn.tab.bak',
+    'sql\UIG_CAM_13155_extra.upd', 'sql\UIG_FIN_24537_1c.upd', 'sql\UIG_CAM_123_1.sql',
+    'sql\UIG_AP_13155.upd', 'sql\DAR_UIG_CAM_13155.upd', 'sql\UIG_FIN_24537.upd.bak',
+    'sql\UIG_UNKNOWN_13155.upd', 'sql\UIG_GG_13155_extra.upd', 'sql\UIG_GG_13155.upd.bak',
+    'sql\ue_maintain.pb', 'sql\img_debug_configuration.trg', 'sql\ue_maintain.ps',
     'sql\patch-10_jsr.SQL', 'sql\patch-00_jsr.sql', 'sql\patch-1_jsr.sql', 'sql\patch-001_jsr.sql',
     'sql\patch-01_jsr.sql.bak', 'sql\patch-01_other.sql', 'sql\uncalled.VWT', 'sql\UIG_GRANTS_TO_JSS.sql')
 $mixedFiles = $files.Clone()
 foreach ($path in $ordinary) { $mixedFiles[$path] = '-- needs a call' }
 $missing = @('absent/arcon.sql', 'absent/patch-04_jsd.SQL', '../UiG/jAvA/missing.sql', 'absent/DAR_110_2.sql',
+    'absent/sample.ctl', 'absent/UIG_FIN_99999_2.upd', 'UIG_GG_13155.upd', 'absent/jcidx.sql', 'absent/ue_maintain_extra.pb',
     'absent/uig_grants_to_jss_extra.sql', 'absent/uig_grants_to_jss.sql.bak', 'absent/view.vwt.bak')
 $mixedCalls = $calls + @($missing | ForEach-Object { '@@' + $_ })
 $mixedRoot = New-TestHotfix "directions-mixed\$id" ($mixedCalls -join $nl) $mixedFiles
@@ -54,17 +66,20 @@ $coverage = @(Import-Csv -LiteralPath (Get-ChildItem -LiteralPath $run.Folder -F
 Assert-Equal (@($coverage | Where-Object DirectReferenceStatus -eq 'NoDirectReferenceFound' | ForEach-Object RelativeFilePath | Sort-Object) -join '|') (($ordinary | Sort-Object) -join '|') 'CSV uncalled rows match the report'
 Assert-Equal $coverage.Count ($ordinary.Count + 2) 'The two present, called missing-target exceptions retain ordinary coverage rows'
 $refs = @(Import-Csv -LiteralPath (Get-ChildItem -LiteralPath $run.Folder -Filter '*_references.csv').FullName | Sort-Object { [int]$_.LineNumber })
-$expectedStatuses = @('IgnoredMissing', 'IgnoredMissing', 'Resolved', 'Resolved', 'Resolved') + @('MissingInHotfix') * $missing.Count
+$expectedStatuses = @('IgnoredMissing') * 5 + @('Resolved') * 3 + @('MissingInHotfix') * $missing.Count
 Assert-Equal ($refs.Status -join ',') ($expectedStatuses -join ',') 'Reference CSV classifies each normalized call in master line order'
 Assert-True ($summary.Contains("Total files discovered: $($mixedFiles.Count + 1)")) 'Detailed inventory includes every file'
+Assert-True ($summary.Contains('Allowed missing calls ignored: 5')) 'Detailed total includes the five allowed absences'
 
 # The excluded Java directories still participate in traversal, zero-byte and prohibited-call checks.
 $empty = 'UiG\jAvA\deep\tree\resource.xml'
 [IO.File]::WriteAllBytes((Join-Path $root $empty), [byte[]]@())
+$emptyControl = 'load\deep\other_pyempimp.CtL'
+[IO.File]::WriteAllBytes((Join-Path $root $emptyControl), [byte[]]@())
 Set-Content -LiteralPath (Join-Path $root 'UiG\jAvA\create_z_audit_columns_trap_delete.pb') -Value '-- target'
 Add-Content -LiteralPath $master -Value '@@../uig/java/create_z_audit_columns_trap_delete.pb'
 $nested = New-Audit $root $master (Split-Path -Parent $master) $true
 Invoke-Audit $nested
-Assert-Equal $nested.ZeroByteFiles[0].RelativePath $empty 'Nested Java resources remain in the zero-byte check'
+Assert-Equal (($nested.ZeroByteFiles.RelativePath | Sort-Object) -join '|') ((@($empty, $emptyControl) | Sort-Object) -join '|') 'Exempt Java resources and control files remain in the zero-byte check'
 Assert-Equal $nested.ProhibitedCalls.Count 1 'A direct prohibited call into the exempt directory is still reported'
 Assert-Equal @($nested.References | Where-Object { -not $_.Direct -and $_.Status -eq 'MissingInHotfix' }).Count 2 'The direct-call exceptions do not excuse missing calls in a reachable helper'

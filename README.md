@@ -122,7 +122,7 @@ Windows PowerShell 5.1 is required; no additional tools or modules are needed.
 - Direct-call coverage excludes the selected master, every copy of the prohibited
   script, the filenames and directories described below, and files
   ending in `.ear`, `.java`, `.war`, `.bc`, `.zip`, `.docx`, `.wft`, `.perl`, `.pl`,
-  `.txt`, `.cmd`, `.sh`, `.bat`, `.undeploy`, `.properties`, `.jar`, or `.deploy`. These exclusions ignore case.
+  `.txt`, `.cmd`, `.sh`, `.bat`, `.undeploy`, `.properties`, `.jar`, `.deploy`, `.bundle`, or `.ctl`. These exclusions ignore case.
 - Calls with explicit paths use exact path matching. `START`/`@` paths use the
   master folder by default; `@@` uses the calling script's folder.
   `-WorkingDirectory` overrides the `START`/`@` base. An explicit wrong path never
@@ -149,7 +149,7 @@ Windows PowerShell 5.1 is required; no additional tools or modules are needed.
 ### Expected version scripts
 
 Version scripts can ship without a direct master call. The checker matches the
-whole filename in any hotfix subfolder, ignoring case. All three formats end with an
+whole filename in any hotfix subfolder, ignoring case. The three SQL formats end with an
 underscore, one or more revision digits, an optional single `c` or `s`, and `.sql`.
 
 | Format | Approved prefixes | Examples |
@@ -157,6 +157,11 @@ underscore, one or more revision digits, an optional single `c` or `s`, and `.sq
 | DA prefix, hyphen, then one or more digits | `DA_BI`, `DA_CAM`, `DA_CB`, `DA_CF`, `DA_ECMDEV`, `DA_FCST`, `DA_FIN`, `DA_GCS1`, `DA_GG`, `DA_HCM`, `DA_INFRA`, `DA_JBJCPC`, `DA_NTGRTN`, `DA_PC`, `DA_TOOL`, `DA_WKF` | `DA_BI-888_1.sql`, `DA_CAM-10098_1c.sql`, `DA_TOOL-7006_1s.sql` |
 | Optional single `DAR_` or `OWKF_`, then a two-digit prefix and one or more additional digits | `06`, `11`, or `13` through `25` | `0612345_2.sql`, `DAR_2486594_4.sql`, `OWKF_135_12s.sql` |
 | Prefix, module, hyphen, then one or more digits | `DAR_`, `OWKF_` followed by a module starting with a letter and containing only letters and digits | `OWKF_ECMDEV-15974_1c.sql`, `DAR_CF-38207_1.sql` |
+
+UIG updates use the same 16 modules as the DA prefixes above. The filename
+takes the form `UIG_<module>_<id>.upd` or `UIG_<module>_<id>_<revision>.upd`.
+The ID and revision each contain one or more digits. Examples include
+`UIG_GG_13155.upd`, `UIG_ECMDEV_13155_1.upd`, and `uig_tool_42_12.UPD`.
 
 These files stay in the inventory. The checker still reports an empty version
 script or a missing version script called by the master. With `-IncludeNested`,
@@ -176,7 +181,8 @@ Examples include `ai.syn`, `DAR_ai#.vw`, `OWKF_JSR_JC.vw`, and
 The checker also skips the following when looking for uncalled files. All
 comparisons ignore case.
 
-- The exact filenames `arcon.sql`, `aridx.sql`, `pyempimp.ctl`, and `sddata_hcm_lovs.sql`.
+- The exact filenames `arcon.sql`, `aridx.sql`, `sddata_hcm_lovs.sql`, `jccon.sql`,
+  `apidx.sql`, `jcidx.sql`, `CMIC_DUMMY_ROW_TN.tab`, and `cmic_client_license_pool_tn.tab`.
 - Filenames ending in `-NN_cf.sql`, `-NN_cmic_bi.sql`, `-NN_cmic_wf.sql`,
   `-NN_jsd.sql`, `-NN_jsr.sql`, or `-NN_uig.sql`, with `NN` from `01` through `09`.
 - Files anywhere under the hotfix root's `media\java\` and `uig\java\`
@@ -198,7 +204,8 @@ hotfix also count as absent from it. External locations are never searched.
 
 For direct `START`, `@`, and `@@` master calls, an absent target may have the
 extension `.vwt` or an exact filename in `$script:AllowedMissingCallTargets`,
-including `uig_grants_to_jss.sql`. The checker compares the normalized target
+including `uig_grants_to_jss.sql`, `img_debug_configuration.trg`, `ue_maintain.pb`,
+and `ue_maintain.ps`. The checker compares the normalized target
 ignoring case, including for path-qualified calls. Extensionless calls such as
 `ptfcompx` assume `.sql`. Allowed absences contribute to the detailed **Allowed
 missing calls ignored** count and stay out of optional review. A supplied file
@@ -356,11 +363,13 @@ the same prefix with build `01`.
 
 The checker prepares the following changes together:
 
-- Replace complete compiler IDs throughout the selected master, including log
-  filenames, messages and SQL strings. For example,
-  `SPOOL V12-023-2-02-HF-SPH-01.TXT aPpEnD` becomes
-  `SPOOL V12-023-2-02-HF-SPH-14.TXT aPpEnD`. Longer IDs and other families
-  keep their own identifiers.
+- In each active `SPOOL` command writing a TXT log named for the same hotfix
+  family, replace the filename's final build with the folder's exact build.
+  For example, `SPOOL "logs/V12-024-2-02-HF-ALC-02.TxT" APPEND` becomes
+  `SPOOL "logs/V12-024-2-02-HF-ALC-10b.TxT" APPEND` for build `10b`.
+  The directory and the rest of the filename keep their original spelling.
+- Elsewhere in the selected master, replace complete compiler IDs, including
+  references in messages and SQL strings.
 - If the master contains the compiler's `PROMPT` release banner, update the
   build in `UIG HOT FIX 01`. For build `14`, only the two digits change.
   Indentation, spaces and tabs are preserved. For builds of a different width,

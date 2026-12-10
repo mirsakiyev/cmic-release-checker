@@ -42,14 +42,18 @@ $script:JiraNoSpoolMessage = 'JIRA marker could not be inserted: no SPOOL OFF fo
 $script:IncompleteReferenceStatuses = @('Unresolved', 'Ambiguous', 'Unsupported')
 $script:ExternalCommandPattern = '^(?:HO(?:S(?:T)?)?(?=\s|$)|SQLPLUS(?:\.EXE)?(?=\s|$)|!)'
 $script:ExternalCommandNote = 'External command found in source; not executed by Hotfix Checker.'
+$versionModulePattern = @('BI', 'CAM', 'CB', 'CF', 'ECMDEV', 'FCST', 'FIN', 'GCS1',
+    'GG', 'HCM', 'INFRA', 'JBJCPC', 'NTGRTN', 'PC', 'TOOL', 'WKF') -join '|'
 $script:VersionScriptName = [regex]::new(
-    ('\A(?:DA_(?:BI|CAM|CB|CF|ECMDEV|FCST|FIN|GCS1|GG|HCM|INFRA|JBJCPC|NTGRTN|PC|TOOL|WKF)-' +
+    ("\A(?:UIG_(?:$versionModulePattern)_[0-9]+(?:_[0-9]+)?\.upd" +
+     "|(?:DA_(?:$versionModulePattern)-" +
      '|(?:DAR|OWKF)_[A-Z][A-Z0-9]*-' +
-     '|(?:(?:DAR|OWKF)_)?(?:06|11|1[3-9]|2[0-5]))[0-9]+_[0-9]+[cs]?\.sql\z'),
+     '|(?:(?:DAR|OWKF)_)?(?:06|11|1[3-9]|2[0-5]))[0-9]+_[0-9]+[cs]?\.sql)\z'),
     'IgnoreCase,CultureInvariant')
 $script:CoverageExemptSuffix = [regex]::new('-0[1-9]_(?:cf|cmic_bi|cmic_wf|jsd|jsr|uig)\.sql\z', 'IgnoreCase,CultureInvariant')
 $script:CoverageExemptExactNames = [Collections.Generic.HashSet[string]]::new(
-    [string[]]@($script:ProhibitedScriptName, 'arcon.sql', 'aridx.sql', 'pyempimp.ctl', 'sddata_hcm_lovs.sql'), [StringComparer]::OrdinalIgnoreCase)
+    [string[]]@($script:ProhibitedScriptName, 'arcon.sql', 'aridx.sql', 'sddata_hcm_lovs.sql',
+        'jccon.sql', 'apidx.sql', 'jcidx.sql', 'CMIC_DUMMY_ROW_TN.tab', 'cmic_client_license_pool_tn.tab'), [StringComparer]::OrdinalIgnoreCase)
 # These base names may additionally have one DAR_ or OWKF_ prefix.
 $script:CoverageExemptBaseNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:CoverageExemptBaseNames.UnionWith([string[]](@'
@@ -228,6 +232,9 @@ $script:AllowedMissingCallTargets = @(
     'bi_cmic_default.dsd'
     'cmic_compile_detail.sql'
     'invalidobjects.sql'
+    'img_debug_configuration.trg'
+    'ue_maintain.pb'
+    'ue_maintain.ps'
 )
 $script:AllowedMissingCallNames = [Collections.Hashtable]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($allowedTarget in $script:AllowedMissingCallTargets) {
@@ -621,13 +628,17 @@ function Update-HotfixInstallerAttempt($Audit) {
     }
 }
 
-function Get-MasterEditSites([string]$Text, [string]$Build) {
+function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
     # Keep character offsets while hiding comments, literals and SQL*Plus commands.
     # A marker for each ordinary string lets the SET parser retrieve its exact span.
     $sql = [Text.StringBuilder]::new($Text.Length)
     $cursor = 0
     $strings = @{}
     $banners = [Collections.Generic.List[object]]::new()
+    $spools = [Collections.Generic.List[object]]::new()
+    $spoolOperand = [regex]'(?i)\A[ \t]*SPO(?:O(?:L)?)?[ \t]+(?:"(?<path>(?:[^"]|"")*)"|''(?<path>(?:[^'']|'''')*)''|(?<path>[^ \t"''][^ \t]*?))(?=;?(?:[ \t]|\z))'
+    $spoolLog = [regex]::new(('(?:\A(?:[A-Z]:)?|[\\/])' + [regex]::Escape($Prefix) +
+        '(?<build>[0-9]+(?-i:[A-Za-z]?))\.txt\z'), 'IgnoreCase,CultureInvariant')
     $commands = $script:FreeTextCommands + '|STA(?:R(?:T)?)?|CONN(?:ECT)?|EXEC(?:UTE)?(?![ \t]+IMMEDIATE\b)|HOST|WHENEVER|SHOW|SET[ \t]+(?:SQLPROMPT|PAUSE)'
     $commandLine = '(?:(?<![^\r\n])|(?<=\*/))[ \t]*(?:(?:' + $commands + ')(?=[ \t]|\r|\n|\z)|@@?|!)[^\r\n]*'
     $lex = [regex]('(?i)' + $commandLine + '|--[^\r\n]*|/\*|(?<![\w$#])n?q''(?<delimiter>[^\s''])|[''"]')
@@ -671,6 +682,16 @@ function Get-MasterEditSites([string]$Text, [string]$Build) {
                 $spaces = if ($padding) { ' ' * [Math]::Max(1, $padding + 2 - $Build.Length) } else { '' }
                 $banners.Add(@{ Index = $start + $digits.Index; Length = 2 + $padding; Value = $Build + $spaces })
             }
+        } else {
+            $path = $spoolOperand.Match($m.Value).Groups['path']
+            if ($path.Success) {
+                $oldBuild = $spoolLog.Match($path.Value).Groups['build']
+                if ($oldBuild.Success) {
+                    $pathStart = $start + $path.Index
+                    $spools.Add(@{ Start = $pathStart; End = $pathStart + $path.Length
+                        BuildIndex = $pathStart + $oldBuild.Index; OldBuild = $oldBuild.Value })
+                }
+            }
         }
         [void]$sql.Append($Text, $cursor, $start - $cursor).Append($marker).Append([char]32, $end - $start - $marker.Length)
         $cursor = $end
@@ -708,7 +729,7 @@ function Get-MasterEditSites([string]$Text, [string]$Build) {
         }
     }
     if (-not $assignment) { throw 'Missing active SYS_CUSTOM_HOTFIX_CODE literal assignment in UPDATE da.sysopt SET.' }
-    return @{ Assignment = $assignment; Banners = $banners }
+    return @{ Assignment = $assignment; Banners = $banners; Spools = $spools }
 }
 
 function Update-MasterHotfixId($Audit) {
@@ -723,10 +744,11 @@ function Update-MasterHotfixId($Audit) {
             throw 'Selected master filename does not match the hotfix folder name.'
         }
         $build = $identity.Groups['build'].Value
-        $compiler = $identity.Groups['prefix'].Value + '01'
+        $prefix = $identity.Groups['prefix'].Value
+        $compiler = $prefix + '01'
         $bytes = Read-ScriptBytes $Audit.Master
         $source = ConvertFrom-ScriptBytes $bytes $ScriptEncoding $Audit.Master $null
-        $sites = Get-MasterEditSites $source.Text $build
+        $sites = Get-MasterEditSites $source.Text $prefix $build
         $bannerChanged = $sites.Banners.Count -gt 0
         $assignment = $sites.Assignment
         $assignmentChanged = $source.Text.Substring($assignment.Index, $assignment.Length) -cne $target
@@ -736,9 +758,19 @@ function Update-MasterHotfixId($Audit) {
             $edits.Add($assignment)
         }
         foreach ($banner in $sites.Banners) { $edits.Add($banner) }
+        foreach ($spool in $sites.Spools) {
+            if ($spool.OldBuild -ceq $build) { continue }
+            $edits.Add(@{ Index = $spool.BuildIndex; Length = $spool.OldBuild.Length; Value = $build })
+            $count++
+        }
         $ids = [regex]::new(('(?<![\w$#-])' + [regex]::Escape($compiler) + '(?![\w$#-])'), 'IgnoreCase,CultureInvariant')
+        $spoolIndex = 0
         foreach ($id in $ids.Matches($source.Text)) {
             if ($id.Value -ceq $target) { continue }
+            # Eligible SPOOL paths have their own build-only edit, even when the
+            # directory or leaf also contains the compiler ID. Both scans are in source order.
+            while ($spoolIndex -lt $sites.Spools.Count -and $id.Index -ge $sites.Spools[$spoolIndex].End) { $spoolIndex++ }
+            if ($spoolIndex -lt $sites.Spools.Count -and $id.Index -ge $sites.Spools[$spoolIndex].Start) { continue }
             $count++
             # The assignment edit replaces its entire previous value, including any compiler ID.
             if ($assignmentChanged -and $id.Index -ge $assignment.Index -and $id.Index -lt ($assignment.Index + $assignment.Length)) { continue }
@@ -1022,7 +1054,8 @@ function Get-Inventory($Audit) {
                 $file = [pscustomobject]@{
                     FullPath = $item.FullName; RelativePath = (Get-RelativePath $item.FullName $Audit.Root)
                     Name = $item.Name; Extension = $item.Extension.ToLowerInvariant()
-                    Excluded = ($script:ExcludedExtensions -contains $item.Extension)
+                    # Control files are exempt only from uncalled-file coverage.
+                    Excluded = ($script:ExcludedExtensions -contains $item.Extension -or $item.Extension -eq '.ctl')
                     ExcludedFromCoverageByName = (Test-CoverageExemptName $item.Name)
                     IsLink = $isLink; Length = $length
                 }

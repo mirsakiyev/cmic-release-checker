@@ -61,6 +61,54 @@ foreach ($case in $bannerCases) {
     Assert-True ($summary.Contains($status) -and $summary -notmatch 'Local file changes') "$label rerun retains both observations and reports zero changes"
 }
 
+# Braces mark only the build tokens that should change. Compare the full byte
+# stream, including the BOM, mixed line endings and the final unterminated line.
+$id = 'V12-024-2-02-HF-ALC-10b'
+$layout = @'
+-- JIRA HOTFIX CASE is BUILD-12312
+SPOOL V12-024-2-02-HF-ALC-{01}.TXT
+  sPoOl    "log files\V12-024-2-02-HF-ALC-01\v12-024-2-02-hf-alc-{02}.TxT"   aPpEnD
+SPOOL 'logs/archive/V12-024-2-02-HF-ALC-{01b}.txt' APPEND
+/* log */ SPOOL V12-024-2-02-HF-ALC-{10B}.TXT
+SPOOL D:V12-024-2-02-HF-ALC-{000123Z}.TXT
+SPOOL V12-024-2-02-HF-ALC-10b.TXT
+SPOOL plain.log APPEND
+SPOOL V12-024-2-02-HF-OTHER-02.TXT
+SPOOL V12-024-2-02-HF-ALC-02.TXT.bak
+SPOOL COPY-V12-024-2-02-HF-ALC-02.TXT
+SPOOL OFF
+-- SPOOL V12-024-2-02-HF-ALC-02.TXT
+/*
+SPOOL V12-024-2-02-HF-ALC-02.TXT
+*/
+PROMPT SPOOL V12-024-2-02-HF-ALC-01b.TXT
+SELECT q'[
+SPOOL V12-024-2-02-HF-ALC-02.TXT
+]' FROM dual;
+UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = 'V12-024-2-02-HF-ALC-10b';
+'@
+$layout = ($layout -replace '\r?\n', "`n").Replace('  sPoOl    ', "`tsPoOl`t").Replace('SPOOL OFF', "SPOOL OFF`r")
+$root = Join-Path $work "mixed-spools\$id"
+$sql = [IO.Directory]::CreateDirectory((Join-Path $root 'sql'))
+$master = Join-Path $sql.FullName ($id + '.sql')
+$encoding = [Text.Encoding]::Unicode
+$beforeText = $layout -replace '\{([0-9]+[A-Za-z]?)\}', '$1'
+$afterText = $layout -replace '\{[0-9]+[A-Za-z]?\}', '10b'
+[IO.File]::WriteAllText($master, $beforeText, $encoding)
+$argsForChecker = @('-HotfixPath', $root, '-MasterPath', $master, '-NonInteractive')
+$first = Run-Cli $argsForChecker 'mixed-spools' $true
+Assert-Equal $first.ExitCode 0 'SPOOL corrections alone exit cleanly'
+Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($master))) ([Convert]::ToBase64String($encoding.GetPreamble() + $encoding.GetBytes($afterText))) 'Only the five marked SPOOL filename builds change'
+$summary = Get-Content -Raw -LiteralPath $first.SummaryPath
+Assert-True ($summary.Contains('Master SQL: updated 5 hotfix ID references') -and (Get-Content -Raw -LiteralPath $first.Log).Contains($summary.TrimEnd())) 'Console and TXT count each corrected SPOOL once'
+$hash = (Get-FileHash -LiteralPath $master).Hash
+$stamp = [IO.File]::GetLastWriteTimeUtc($master)
+$second = Run-Cli $argsForChecker 'mixed-spools-again' $true
+Assert-Equal $second.ExitCode 0 'Corrected SPOOL master exits cleanly on rerun'
+Assert-Equal (Get-FileHash -LiteralPath $master).Hash $hash 'Corrected SPOOL targets are byte-identical on rerun'
+Assert-Equal ([IO.File]::GetLastWriteTimeUtc($master).Ticks) $stamp.Ticks 'Corrected SPOOL master skips the second write'
+Assert-True (-not (Get-Content -Raw -LiteralPath $second.SummaryPath).Contains('Local file changes')) 'Rerun reports zero edits'
+
 $template = @'
 -- JIRA HOTFIX CASE is BUILD-12312
 SPOOL {mixed}.TXT aPpEnD
@@ -107,7 +155,7 @@ foreach ($case in @(
     if ($page -eq 1252) { $layout = $layout.Replace([string][char]13, '').TrimEnd() + [char]10 }
     else { $layout = [regex]::Replace($layout.TrimEnd(), '\r?\n', [Environment]::NewLine) }
     $beforeText = $layout.Replace('{mixed}', $compiler.ToLowerInvariant()).Replace('{id}', $compiler).Replace('{build}', '01').Replace('{value}', $oldValue)
-    $afterText = $layout.Replace('{mixed}', $id).Replace('{id}', $id).Replace('{build}', $build).Replace('{value}', $id)
+    $afterText = $layout.Replace('{mixed}', ($prefix.ToLowerInvariant() + $build)).Replace('{id}', $id).Replace('{build}', $build).Replace('{value}', $id)
     if ($build.Length -eq 3) { $afterText = $afterText.Replace("FIX $build        *", "FIX $build       *") }
     $encoding = [Text.Encoding]::GetEncoding($page)
     [byte[]]$preamble = @()
@@ -118,9 +166,11 @@ foreach ($case in @(
     Assert-Equal $run.ExitCode 0 "All checks read the corrected master for build $build"
     Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($master))) ([Convert]::ToBase64String($preamble + $encoding.GetBytes($afterText))) 'Only intended bytes change, including in both CASE branches'
     Assert-Equal ([IO.File]::ReadAllText($child)) $childText 'Nested SQL is read without edits'
-    $changes = if ($build -eq '01') { 1 } elseif ($oldValue -eq $compiler) { 9 } else { 8 }
+    $changes = if ($build -eq '01') { 0 } elseif ($oldValue -eq $compiler) { 9 } else { 8 }
     $summary = Get-Content -Raw -LiteralPath $run.SummaryPath
-    Assert-True ($summary.Contains("Master SQL: updated $changes hotfix ID reference") -and $summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $id") -and ($summary.Contains("UIG HOT FIX: 01 $([char]0x2192) $build") -eq ($build -ne '01'))) 'Detailed report records the three outcomes'
+    if ($changes) { Assert-True ($summary.Contains("Master SQL: updated $changes hotfix ID reference")) 'Detailed report counts the changed ID references' }
+    else { Assert-True (-not $summary.Contains('Master SQL: updated')) 'An already correct build produces no ID change' }
+    Assert-True ($summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $id") -and ($summary.Contains("UIG HOT FIX: 01 $([char]0x2192) $build") -eq ($build -ne '01'))) 'Detailed report records assignment and banner changes'
     $time = [IO.File]::GetLastWriteTimeUtc($master)
     $hash = (Get-FileHash -LiteralPath $master).Hash
     $rerun = Run-Cli $argsForChecker ('master-repeat-' + $build)

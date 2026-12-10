@@ -16,8 +16,10 @@ dependencies. They retain generated cases and reports outside fixture hotfixes i
 
 The table describes call analysis. The generic fixture names also produce an
 incomplete master ID correction (overall exit 2). Tests with matching folder
-and master names exercise overall exits 0 and 1, both launchers, all three SQL
+and master names exercise overall exits 0 and 1, both launchers, master SQL
 edits, encoding preservation, no-op reruns and recovery from a partial write.
+`Test-MasterCorrection.ps1` compares the full bytes of a master with mixed
+SPOOL builds and quoted paths and verifies its hash and timestamp on a second run.
 
 `Test-JiraCase.ps1` checks raw marker text, interactive input, prompt-free
 reports, per-hotfix answers and a second run through the BAT launcher. It
@@ -33,7 +35,8 @@ and allowed-missing targets, uncalled copies, cycles, and per-hotfix attribution
 
 `Test-VersionScriptCoverage.ps1` exercises all 31 approved version-script
 prefixes with plain, `c`, and `s` revisions, including numeric IDs of different
-lengths with a single DAR or OWKF prefix. Its mixed fixture checks that the
+lengths with a single DAR or OWKF prefix. For each of the 16 DA modules, it
+also checks UIG update filenames with and without a revision. Its mixed fixture checks that the
 console, TXT, and detailed coverage CSV identify only `jspsql\review_step.sql`.
 Removing that file from the fixture must give zero uncalled files and exit 0.
 
@@ -44,7 +47,7 @@ and optional traversal of reachable exempt scripts. Its mixed launcher fixture
 lists only `sql\review_me.sql` and passes once that file is removed.
 
 `Test-CoverageDirections.ps1` checks exact names, all six build suffixes for
-`01` through `09`, and root-relative Java directories. It compares real
+`01` through `09`, control files, UIG updates, and root-relative Java directories. It compares real
 console, TXT and CSV output for allowed missing calls, supplied files and
 near misses, and verifies traversal, zero-byte and prohibited-call checks.
 
@@ -98,7 +101,7 @@ Repeated present targets alone still pass normal mode. Detailed-report
 checks explicitly pass `-DetailedReport` and retain their original expectations.
 
 The master call file check follows the existing coverage section in both report
-modes. Cases cover all 94 allowed-missing entries, the VWT extension, case-insensitive whole
+modes. Cases cover all 97 allowed-missing entries, the VWT extension, case-insensitive whole
 filenames, default `.sql` suffixes, `START`/`@`/`@@`, quoted arguments, explicit
 paths inside and outside the hotfix, and targets with excluded extensions.
 Multiple inventory copies count as one call per source line. Comments, SQL
