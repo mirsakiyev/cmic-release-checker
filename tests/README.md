@@ -21,6 +21,14 @@ edits, encoding preservation, no-op reruns and recovery from a partial write.
 `Test-MasterCorrection.ps1` compares the full bytes of a master with mixed
 SPOOL builds and quoted paths and verifies its hash and timestamp on a second run.
 
+`Test-ReleaseBanner.ps1` reconstructs the AMA-23 regression with 206 correct
+SPOOL filenames and 16 scattered AMA-22 references. It compares the corrected
+master, the console and the detailed TXT, then checks SHA-256 and modification
+time after a second BAT run. Smaller fixtures vary the stale builds, customer
+lengths, banner rows, installer quotes, encodings and line endings. They also
+cover misleading Perl text, inaccessible installers, invalid or ambiguous
+declarations and green change reporting.
+
 `Test-JiraCase.ps1` checks raw marker text, interactive input, prompt-free
 reports, per-hotfix answers and a second run through the BAT launcher. It
 compares bytes across encodings and line endings for placement above the last
@@ -50,6 +58,8 @@ lists only `sql\review_me.sql` and passes once that file is removed.
 `01` through `09`, control files, UIG updates, and root-relative Java directories. It compares real
 console, TXT and CSV output for allowed missing calls, supplied files and
 near misses, and verifies traversal, zero-byte and prohibited-call checks.
+Mixed-case `scidx.sql` is exempt only from the uncalled list. Missing calls,
+supplied file resolution, zero-byte checks and lookalikes are tested separately.
 
 `Test-OracleSource.ps1` uses disposable Oracle source and an inert client
 stand-in. It checks procedure calls, function declarations, variable statements,

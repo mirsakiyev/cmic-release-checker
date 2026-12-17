@@ -92,7 +92,8 @@ Master calls with no matching file (1)
 
 Local file changes
   Master SQL: updated 8 hotfix ID references
-  UIG HOT FIX: 01 → 14
+  Release banner: SPH UIG HOT FIX 14
+  Release banner: Based on/Requires V12-023-2-HF-02
   SYS_CUSTOM_HOTFIX_CODE: set to V12-023-2-02-HF-SPH-14
 
 Saved report
@@ -182,7 +183,7 @@ The checker also skips the following when looking for uncalled files. All
 comparisons ignore case.
 
 - The exact filenames `arcon.sql`, `aridx.sql`, `sddata_hcm_lovs.sql`, `jccon.sql`,
-  `apidx.sql`, `jcidx.sql`, `CMIC_DUMMY_ROW_TN.tab`, and `cmic_client_license_pool_tn.tab`.
+  `apidx.sql`, `jcidx.sql`, `scidx.sql`, `CMIC_DUMMY_ROW_TN.tab`, and `cmic_client_license_pool_tn.tab`.
 - Filenames ending in `-NN_cf.sql`, `-NN_cmic_bi.sql`, `-NN_cmic_wf.sql`,
   `-NN_jsd.sql`, `-NN_jsr.sql`, or `-NN_uig.sql`, with `NN` from `01` through `09`.
 - Files anywhere under the hotfix root's `media\java\` and `uig\java\`
@@ -358,8 +359,8 @@ running the checker. For example, select `sql\V12-023-2-02-HF-SPH-14.sql` in
 the `V12-023-2-02-HF-SPH-14` folder. The final build token accepts one or more
 digits followed by an optional ASCII letter. The checker uses the folder's exact
 spelling, including leading zeros and letter case (for example, `05b` or `10B`).
-The master's filename must match that ID ignoring case. The compiler ID uses
-the same prefix with build `01`.
+The master's filename must match that ID ignoring case. Only the selected
+master is edited, even with `-IncludeNested`.
 
 The checker prepares the following changes together:
 
@@ -368,33 +369,63 @@ The checker prepares the following changes together:
   For example, `SPOOL "logs/V12-024-2-02-HF-ALC-02.TxT" APPEND` becomes
   `SPOOL "logs/V12-024-2-02-HF-ALC-10b.TxT" APPEND` for build `10b`.
   The directory and the rest of the filename keep their original spelling.
-- Elsewhere in the selected master, replace complete compiler IDs, including
-  references in messages and SQL strings.
-- If the master contains the compiler's `PROMPT` release banner, update the
-  build in `UIG HOT FIX 01`. For build `14`, only the two digits change.
-  Indentation, spaces and tabs are preserved. For builds of a different width,
-  the checker adjusts available padding to keep the banner aligned.
-- Set the single literal `SYS_CUSTOM_HOTFIX_CODE` assignment in the SET list
-  of an active `UPDATE da.sysopt` to the full target ID. For build `01` this
-  still fills an empty value. Comments, quoted examples and WHERE predicates
-  cannot supply the required assignment.
+- Elsewhere in the master, replace every complete ID with the same family
+  prefix, ignoring case. For `V12-023-2-02-HF-AMA-23`, builds `01`, `02`, `22`,
+  `01b` and `100` all become `23`, even in the same file. This includes
+  TIMESTAMPER statements, messages, SQL literals, upgrade descriptions and
+  final output instructions. Other customers, releases, standard hotfix IDs,
+  partial identifiers such as `AMA-22-extra` and standalone numbers stay intact.
+- Set the single literal `SYS_CUSTOM_HOTFIX_CODE` in the SET list of an active
+  `UPDATE da.sysopt` to the full target ID, even if the literal is empty.
+  Comments, quoted examples and WHERE predicates cannot supply this assignment.
+- If a UIG HOT FIX release banner is present, take the customer and build
+  from the folder. Keep the CMiC release text and adjust horizontal padding
+  to align the right border. Tabs use eight-column stops. An unusually narrow
+  row can expand to fit the label. A missing banner is left out.
 
-The banner is optional. A master without it still gets every complete compiler
-ID replaced and its `SYS_CUSTOM_HOTFIX_CODE` set.
+For example, the folder `V12-023-2-02-HF-AMA-23` supplies `AMA` and `23`.
+The checker reads the prerequisite separately from the active declaration in
+`v12hotfixinstall\v12hotfixinstall.pl`, relative to the hotfix folder.
 
-The **Local file changes** section shows the number of full IDs replaced when
-positive, the banner build transition when applied, and any new assignment. A name mismatch, unrecognized
-build, or missing or ambiguous assignment prevents the ID correction and makes
-the run incomplete (exit `2`). Other checks still run. This also applies to
-manually selected masters and CSV input.
+```perl
+my $standardHotfixHasToBeInstalled = "v12-023-2-hf-02";
+```
+
+The checker accepts either quote style and displays the literal in uppercase.
+It updates an existing prerequisite, fills an empty row just below the release
+or inserts a row there, preserving other banner content.
+
+```sql
+PROMPT -- ==========================================================================
+PROMPT -- ==========================================================================
+PROMPT -- ==                                                                      ==
+PROMPT -- ==  CMiC Software Release v12-023-2                 AMA UIG HOT FIX 23  ==
+PROMPT -- ==                                   Based on/Requires V12-023-2-HF-02  ==
+PROMPT -- ==========================================================================
+PROMPT -- ==========================================================================
+```
+
+If the installer is absent or unreadable, or the declaration is missing,
+ambiguous, invalid or unsafe to parse statically, the checker keeps any
+existing prerequisite and explains why under **Analysis notes**. It never
+guesses a prerequisite or executes Perl. Validated master corrections still
+proceed. This note alone does not change the exit code. The separate
+[installer hotfix name](#installer-hotfix-name) check still applies.
+
+**Local file changes** lists only edits made during this run. Each changed
+ID counts once, including a matching stale ID in `SYS_CUSTOM_HOTFIX_CODE`.
+The assignment and each changed banner row also show their new values.
+A master name mismatch, unrecognized build, or missing or ambiguous required
+SQL assignment prevents the ID correction and makes the run incomplete
+(exit `2`). Other checks still run. This also applies to manually selected
+masters and CSV input.
 
 After validation, the checker applies the ID changes in one protected update
 before inventory and call analysis. It preserves the encoding, BOM, line
 endings and final newline state. An already correct file keeps its timestamp.
 The same exclusive write, SHA-256 verification and rollback used for the
 installer protect the master. If restoration fails, the report identifies the
-`master-original-*.bak` recovery file outside the hotfix. Correction is limited
-to the selected master, including when `-IncludeNested` is enabled.
+`master-original-*.bak` recovery file outside the hotfix.
 
 ## JIRA hotfix case in the selected master
 

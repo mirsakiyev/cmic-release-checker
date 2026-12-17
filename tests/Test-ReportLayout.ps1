@@ -6,7 +6,8 @@ $masterLines = @(
     "SPOOL $compiler.TXT"
     "PROMPT Send output file $compiler.TXT"
     "PROMPT $compiler"
-    'PROMPT -- ==  CMiC Software Release v12-023-2                     UIG HOT FIX 01  =='
+    'PROMPT -- ==  CMiC Software Release v12-023-2                     UIG HOT FIX 22  =='
+    'PROMPT -- ==                                                                      =='
     "SELECT '$compiler', '$compiler', '$compiler', '$compiler', '$compiler' FROM dual;"
     "UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = '';"
     'start example_patch_step.sql'
@@ -15,6 +16,7 @@ $masterLines = @(
 $root = New-TestHotfix "layout\$id" ($masterLines -join $nl) @{
     'jspsql\review_step.sql' = 'select 1 from dual;'
     'sql\review_alias.syn' = '-- ordinary file'
+    'v12hotfixinstall\v12hotfixinstall.pl' = ('my $hotfix = "' + $id + '";' + $nl + 'my $standardHotfixHasToBeInstalled = "v12-023-2-hf-02";')
     'sql\0612345_2.sql' = '-- shipped version'
 }
 $master = Join-Path $root "sql\$id.sql"
@@ -26,9 +28,10 @@ $expected = @(
     'HOTFIX CHECKER', $id, "Master  sql\$id.sql", ''
     'Check complete. 3 items for optional review.', ''
     'Files with no matching call in the master (2)', '  jspsql\review_step.sql', '  sql\review_alias.syn', ''
-    'Master calls with no matching file (1)', '  example_patch_step.sql (master script line 7)', ''
+    'Master calls with no matching file (1)', '  example_patch_step.sql (master script line 8)', ''
     'Local file changes', '  Master SQL: updated 8 hotfix ID references'
-    "  UIG HOT FIX: 01 $([char]0x2192) 14", "  SYS_CUSTOM_HOTFIX_CODE: set to $id", ''
+    '  Release banner: SPH UIG HOT FIX 14', '  Release banner: Based on/Requires V12-023-2-HF-02',
+    "  SYS_CUSTOM_HOTFIX_CODE: set to $id", ''
     'Saved report', ('  ' + $run.SummaryPath)
 ) -join $nl
 Assert-Equal (Get-Content -Raw -LiteralPath $run.SummaryPath).TrimEnd() $expected 'TXT uses the exact wording, spacing and section order'
@@ -37,17 +40,17 @@ $again = Run-Cli $cliArgs 'layout-rerun' $true
 $summary = Get-Content -Raw -LiteralPath $again.SummaryPath
 Assert-True ($summary.Contains('Check complete. 3 items for optional review.') -and -not $summary.Contains('Local file changes')) 'Rerun preserves observations and omits past corrections'
 
-# Reuse the master with its original call at line 7 and repeat that target at line 10.
+# Reuse the master with its original call at line 8 and repeat that target at line 11.
 Add-Content -LiteralPath $master -Encoding UTF8 -Value @('START bpbanks.vwt;', 'STA "example_patch_step.sql" tenant1;')
 $detail = Run-Cli ($cliArgs + '-DetailedReport') 'layout-repeat-missing' $true
 Assert-Equal $detail.ExitCode 1 'Repeated missing targets retain the findings exit code'
 $summary = Get-Content -Raw -LiteralPath $detail.SummaryPath
-$rows = @('Master calls with no matching file (2)', '  example_patch_step.sql (master script line 7)',
-    '  example_patch_step.sql (master script line 10)', '', '') -join $nl
+$rows = @('Master calls with no matching file (2)', '  example_patch_step.sql (master script line 8)',
+    '  example_patch_step.sql (master script line 11)', '', '') -join $nl
 Assert-True ($summary.Contains($rows) -and -not $summary.Contains('bpbanks.vwt')) 'The TXT lists the repeated required call in master line order and omits the allowed VWT absence'
 Assert-True ((Get-Content -Raw -LiteralPath $detail.Log).Contains($summary.TrimEnd())) 'The console prints the same rows as the TXT'
 $references = Import-Csv -LiteralPath (Get-ChildItem -LiteralPath $detail.Folder -Filter '*_references.csv').FullName
-Assert-Equal ($references | Where-Object { $_.LineNumber -eq '10' }).SourceText 'STA "example_patch_step.sql" tenant1;' 'The reference CSV retains the original call with its arguments'
+Assert-Equal ($references | Where-Object { $_.LineNumber -eq '11' }).SourceText 'STA "example_patch_step.sql" tenant1;' 'The reference CSV retains the original call with its arguments'
 
 Set-Content -LiteralPath $master -Encoding UTF8 -Value @(
     "UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = '$id';"

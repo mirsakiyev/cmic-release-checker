@@ -10,12 +10,12 @@ $bannerCases = @(
     @{
         Name = 'compiler'; Occurrences = 1
         Before = 'PROMPT -- ==  CMiC Software Release v12-024-2                     UIG HOT FIX 01  =='
-        After  = 'PROMPT -- ==  CMiC Software Release v12-024-2                     UIG HOT FIX 10b =='
+        After  = 'PROMPT -- ==  CMiC Software Release v12-024-2                AMI UIG HOT FIX 10b  =='
     },
     @{
         Name = 'tabs'; Occurrences = 3
         Before = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-024-2`t  UIG`tHOT  FIX`t 01`t ==  "
-        After  = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-024-2`t  UIG`tHOT  FIX`t 10b`t ==  "
+        After  = "  `tPROMPT`t--  ==`tCMiC Software  Release`tv12-024-2                   AMI UIG HOT FIX 10b  ==  "
     },
     @{ Name = 'absent'; Occurrences = 19; Before = ''; After = '' }
 )
@@ -25,7 +25,7 @@ foreach ($case in $bannerCases) {
     $master = Join-Path $sql.FullName ($targetId + '.sql')
     $inputLines = @('-- JIRA HOTFIX CASE is BUILD-12312', '@wrong\py_post.pb', '@missing.sql',
         'PROMPT V12-024-2-02-HF-AMI-010 V12-024-2-02-HF-AMI-01b V12-024-2-02-HF-AMI-01-extra')
-    $expectedLines = $inputLines
+    $expectedLines = $inputLines[0..2] + "PROMPT $targetId $targetId V12-024-2-02-HF-AMI-01-extra"
     if ($case.Before) {
         $inputLines += $case.Before
         $expectedLines += $case.After
@@ -47,9 +47,9 @@ foreach ($case in $bannerCases) {
     $status = 'Check complete. 2 items for optional review.'
     Assert-True ($summary.Contains($status) -and (Get-Content -Raw -LiteralPath $first.Log).Contains($status)) "$label reports the optional review status in the TXT and console"
     Assert-True ($summary.Contains('wrong\py_post.pb (master script line 2)') -and $summary.Contains('missing.sql (master script line 3)')) "$label lists both missing calls"
-    $unit = if ($case.Occurrences -eq 1) { 'reference' } else { 'references' }
-    Assert-True ($summary.Contains("Master SQL: updated $($case.Occurrences) hotfix ID $unit") -and $summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $targetId")) "$label reports the applied changes"
-    Assert-Equal $summary.Contains("UIG HOT FIX: 01 $([char]0x2192) 10b") ([bool]$case.Before) "$label shows only a changed banner"
+    $expectedCount = $case.Occurrences + 2
+    Assert-True ($summary.Contains("Master SQL: updated $expectedCount hotfix ID references") -and $summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $targetId")) "$label reports the applied changes"
+    Assert-Equal $summary.Contains("Release banner: AMI UIG HOT FIX 10b") ([bool]$case.Before) "$label shows only a changed banner"
 
     $hash = (Get-FileHash -LiteralPath $master).Hash
     $time = [IO.File]::GetLastWriteTimeUtc($master)
@@ -74,16 +74,16 @@ SPOOL D:V12-024-2-02-HF-ALC-{000123Z}.TXT
 SPOOL V12-024-2-02-HF-ALC-10b.TXT
 SPOOL plain.log APPEND
 SPOOL V12-024-2-02-HF-OTHER-02.TXT
-SPOOL V12-024-2-02-HF-ALC-02.TXT.bak
+SPOOL V12-024-2-02-HF-ALC-{02}.TXT.bak
 SPOOL COPY-V12-024-2-02-HF-ALC-02.TXT
 SPOOL OFF
--- SPOOL V12-024-2-02-HF-ALC-02.TXT
+-- SPOOL V12-024-2-02-HF-ALC-{02}.TXT
 /*
-SPOOL V12-024-2-02-HF-ALC-02.TXT
+SPOOL V12-024-2-02-HF-ALC-{02}.TXT
 */
-PROMPT SPOOL V12-024-2-02-HF-ALC-01b.TXT
+PROMPT SPOOL V12-024-2-02-HF-ALC-{01b}.TXT
 SELECT q'[
-SPOOL V12-024-2-02-HF-ALC-02.TXT
+SPOOL V12-024-2-02-HF-ALC-{02}.TXT
 ]' FROM dual;
 UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = 'V12-024-2-02-HF-ALC-10b';
 '@
@@ -98,9 +98,9 @@ $afterText = $layout -replace '\{[0-9]+[A-Za-z]?\}', '10b'
 $argsForChecker = @('-HotfixPath', $root, '-MasterPath', $master, '-NonInteractive')
 $first = Run-Cli $argsForChecker 'mixed-spools' $true
 Assert-Equal $first.ExitCode 0 'SPOOL corrections alone exit cleanly'
-Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($master))) ([Convert]::ToBase64String($encoding.GetPreamble() + $encoding.GetBytes($afterText))) 'Only the five marked SPOOL filename builds change'
+Assert-Equal ([Convert]::ToBase64String([IO.File]::ReadAllBytes($master))) ([Convert]::ToBase64String($encoding.GetPreamble() + $encoding.GetBytes($afterText))) 'Five active SPOOL logs and five other complete IDs change'
 $summary = Get-Content -Raw -LiteralPath $first.SummaryPath
-Assert-True ($summary.Contains('Master SQL: updated 5 hotfix ID references') -and (Get-Content -Raw -LiteralPath $first.Log).Contains($summary.TrimEnd())) 'Console and TXT count each corrected SPOOL once'
+Assert-True ($summary.Contains('Master SQL: updated 10 hotfix ID references') -and (Get-Content -Raw -LiteralPath $first.Log).Contains($summary.TrimEnd())) 'Console and TXT count each corrected SPOOL once'
 $hash = (Get-FileHash -LiteralPath $master).Hash
 $stamp = [IO.File]::GetLastWriteTimeUtc($master)
 $second = Run-Cli $argsForChecker 'mixed-spools-again' $true
@@ -113,12 +113,12 @@ $template = @'
 -- JIRA HOTFIX CASE is BUILD-12312
 SPOOL {mixed}.TXT aPpEnD
 SELECT 'TIMESTAMPER {id}: begin' FROM dual;
-PROMPT * UIG HOT FIX {build}        *
+PROMPT *{banner}*
 PROMPT Send output file {id}.TXT
 PROMPT unrelated build 01
 PROMPT Example only: UIG HOT FIX 01
 /* comment */ PROMPT UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = 'display';
--- Nexus_01, v12-023-2, V12-023-2-02-HF-SPH-010, V12-023-2-02-HF-SPH-01-extra, V12-023-2-02-HF-OTHER-01
+-- Nexus_01, v12-023-2, V12-023-2-02-HF-SPH-010ZZ, V12-023-2-02-HF-SPH-01-extra, V12-023-2-02-HF-OTHER-01
 /* UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = 'comment'; */
 PROMPT UPDATE da.sysopt SET SYS_CUSTOM_HOTFIX_CODE = 'display';
 SELECT q'[it's an example:
@@ -154,9 +154,10 @@ foreach ($case in @(
     $layout = $template.Replace('Nexus_01', ([char]233 + ' Nexus_01'))
     if ($page -eq 1252) { $layout = $layout.Replace([string][char]13, '').TrimEnd() + [char]10 }
     else { $layout = [regex]::Replace($layout.TrimEnd(), '\r?\n', [Environment]::NewLine) }
-    $beforeText = $layout.Replace('{mixed}', $compiler.ToLowerInvariant()).Replace('{id}', $compiler).Replace('{build}', '01').Replace('{value}', $oldValue)
-    $afterText = $layout.Replace('{mixed}', ($prefix.ToLowerInvariant() + $build)).Replace('{id}', $id).Replace('{build}', $build).Replace('{value}', $id)
-    if ($build.Length -eq 3) { $afterText = $afterText.Replace("FIX $build        *", "FIX $build       *") }
+    $customer = $prefix.Split('-')[-2]
+    $label = "$customer UIG HOT FIX $build"
+    $beforeText = $layout.Replace('{mixed}', $compiler.ToLowerInvariant()).Replace('{id}', $compiler).Replace('{banner}', ' UIG HOT FIX 01        ').Replace('{value}', $oldValue)
+    $afterText = $layout.Replace('{mixed}', ($prefix.ToLowerInvariant() + $build)).Replace('{id}', $id).Replace('{banner}', ($label.PadLeft(21) + '  ')).Replace('{value}', $id)
     $encoding = [Text.Encoding]::GetEncoding($page)
     [byte[]]$preamble = @()
     if ($bom) { $preamble = $encoding.GetPreamble() }
@@ -170,7 +171,7 @@ foreach ($case in @(
     $summary = Get-Content -Raw -LiteralPath $run.SummaryPath
     if ($changes) { Assert-True ($summary.Contains("Master SQL: updated $changes hotfix ID reference")) 'Detailed report counts the changed ID references' }
     else { Assert-True (-not $summary.Contains('Master SQL: updated')) 'An already correct build produces no ID change' }
-    Assert-True ($summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $id") -and ($summary.Contains("UIG HOT FIX: 01 $([char]0x2192) $build") -eq ($build -ne '01'))) 'Detailed report records assignment and banner changes'
+    Assert-True ($summary.Contains("SYS_CUSTOM_HOTFIX_CODE: set to $id") -and $summary.Contains("Release banner: $label")) 'Detailed report records assignment and banner changes'
     $time = [IO.File]::GetLastWriteTimeUtc($master)
     $hash = (Get-FileHash -LiteralPath $master).Hash
     $rerun = Run-Cli $argsForChecker ('master-repeat-' + $build)

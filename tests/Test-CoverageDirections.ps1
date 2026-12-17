@@ -3,6 +3,7 @@ Write-Host 'Checking which coverage direction each filename and directory exempt
 $id = 'V12-024-2-HF-TEST-03'
 $nl = [Environment]::NewLine
 $files = @{
+    'modules\deep\sCiDx.SQL' = '-- exempt index'
     'ArCoN.SQL' = '-- root'; 'sql\aRidx.sQl' = '-- index'
     'load\PyEmpImp.CTL' = 'control'; 'other\SdData_Hcm_Lovs.SQL' = '-- data'
     'root.ctl' = 'control'; 'load\deep\other_pyempimp.CtL' = 'control'
@@ -30,7 +31,7 @@ Assert-Equal (Get-Content -Raw -LiteralPath $clean.SummaryPath).TrimEnd() $expec
 Assert-True ((Get-Content -Raw -LiteralPath $clean.Log).Contains($expected)) 'Console prints the clean report'
 
 $ordinary = @('MeDia\javascript\check.sql', 'other\media\java\check.sql', 'UiG\java2\data.xml',
-    'sql\DAR_arcon.sql', 'sql\aridx.sql.bak', 'sql\sample.ctl.bak', 'sql\sddata_hcm_lovs2.sql',
+    'sql\scidx.sql.bak', 'sql\DAR_scidx.sql', 'sql\DAR_arcon.sql', 'sql\aridx.sql.bak', 'sql\sample.ctl.bak', 'sql\sddata_hcm_lovs2.sql',
     'sql\DAR_jccon.sql', 'sql\apidx2.sql', 'sql\cmic_dummy_row_tn.tab.bak',
     'sql\UIG_CAM_13155_extra.upd', 'sql\UIG_FIN_24537_1c.upd', 'sql\UIG_CAM_123_1.sql',
     'sql\UIG_AP_13155.upd', 'sql\DAR_UIG_CAM_13155.upd', 'sql\UIG_FIN_24537.upd.bak',
@@ -40,7 +41,7 @@ $ordinary = @('MeDia\javascript\check.sql', 'other\media\java\check.sql', 'UiG\j
     'sql\patch-01_jsr.sql.bak', 'sql\patch-01_other.sql', 'sql\uncalled.VWT', 'sql\UIG_GRANTS_TO_JSS.sql')
 $mixedFiles = $files.Clone()
 foreach ($path in $ordinary) { $mixedFiles[$path] = '-- needs a call' }
-$missing = @('absent/arcon.sql', 'absent/patch-04_jsd.SQL', '../UiG/jAvA/missing.sql', 'absent/DAR_110_2.sql',
+$missing = @('absent/scidx.sql', 'absent/arcon.sql', 'absent/patch-04_jsd.SQL', '../UiG/jAvA/missing.sql', 'absent/DAR_110_2.sql',
     'absent/sample.ctl', 'absent/UIG_FIN_99999_2.upd', 'UIG_GG_13155.upd', 'absent/jcidx.sql', 'absent/ue_maintain_extra.pb',
     'absent/uig_grants_to_jss_extra.sql', 'absent/uig_grants_to_jss.sql.bak', 'absent/view.vwt.bak')
 $mixedCalls = $calls + @($missing | ForEach-Object { '@@' + $_ })
@@ -83,3 +84,10 @@ Invoke-Audit $nested
 Assert-Equal (($nested.ZeroByteFiles.RelativePath | Sort-Object) -join '|') ((@($empty, $emptyControl) | Sort-Object) -join '|') 'Exempt Java resources and control files remain in the zero-byte check'
 Assert-Equal $nested.ProhibitedCalls.Count 1 'A direct prohibited call into the exempt directory is still reported'
 Assert-Equal @($nested.References | Where-Object { -not $_.Direct -and $_.Status -eq 'MissingInHotfix' }).Count 2 'The direct-call exceptions do not excuse missing calls in a reachable helper'
+
+[IO.File]::WriteAllBytes((Join-Path $root 'modules\deep\sCiDx.SQL'), [byte[]]@())
+Add-Content -LiteralPath $master -Value '@@../modules/deep/scidx.sql'
+$indexAudit = New-Audit $root $master (Split-Path -Parent $master) $false
+Invoke-Audit $indexAudit
+Assert-True ($indexAudit.ZeroByteFiles.RelativePath -contains 'modules\deep\sCiDx.SQL') 'scidx.sql remains in zero-byte checks'
+Assert-Equal @($indexAudit.References | Where-Object { $_.SourceText -like '*scidx.sql' -and $_.Status -eq 'Resolved' }).Count 1 'Calls to supplied scidx.sql resolve'

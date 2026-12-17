@@ -53,7 +53,7 @@ $script:VersionScriptName = [regex]::new(
 $script:CoverageExemptSuffix = [regex]::new('-0[1-9]_(?:cf|cmic_bi|cmic_wf|jsd|jsr|uig)\.sql\z', 'IgnoreCase,CultureInvariant')
 $script:CoverageExemptExactNames = [Collections.Generic.HashSet[string]]::new(
     [string[]]@($script:ProhibitedScriptName, 'arcon.sql', 'aridx.sql', 'sddata_hcm_lovs.sql',
-        'jccon.sql', 'apidx.sql', 'jcidx.sql', 'CMIC_DUMMY_ROW_TN.tab', 'cmic_client_license_pool_tn.tab'), [StringComparer]::OrdinalIgnoreCase)
+        'jccon.sql', 'apidx.sql', 'jcidx.sql', 'scidx.sql', 'CMIC_DUMMY_ROW_TN.tab', 'cmic_client_license_pool_tn.tab'), [StringComparer]::OrdinalIgnoreCase)
 # These base names may additionally have one DAR_ or OWKF_ prefix.
 $script:CoverageExemptBaseNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $script:CoverageExemptBaseNames.UnionWith([string[]](@'
@@ -242,6 +242,7 @@ foreach ($allowedTarget in $script:AllowedMissingCallTargets) {
     $script:AllowedMissingCallNames[$name] = $true
 }
 $script:ReportAudits = @()
+$script:HotfixBuildPattern = '[0-9]+(?-i:[A-Za-z]?)'
 $script:FreeTextCommands = 'REM(?:A(?:R(?:K)?)?)?|PRO(?:M(?:P(?:T)?)?)?|PAU(?:S(?:E)?)?|SPO(?:O(?:L)?)?|DEF(?:I(?:N(?:E)?)?)?|UNDEF\w*|ACC(?:E(?:P(?:T)?)?)?|COL(?:U(?:M(?:N)?)?)?|TTI\w*|BTI\w*'
 $script:FreeTextCommandPattern = '^\s*(?i:' + $script:FreeTextCommands + ')(?:\s|$)'
 
@@ -393,8 +394,12 @@ function New-ReportFolder([string]$ReportRoot, [string]$Timestamp, [string]$Name
     }
 }
 
-function Get-InstallerHotfixAssignment([string]$Text) {
-    $pattern = '(?:\A|(?<=\n)|(?<=\r)(?!\n))[ \t]*my[ \t]+\$hotfix[ \t]*=[ \t]*(?<quote>["''])(?<value>(?:\\[^\r\n]|(?!\k<quote>)[^\\\r\n])*)\k<quote>[ \t]*;'
+function Get-InstallerHotfixAssignment([string]$Text, [switch]$Prerequisite) {
+    $name = if ($Prerequisite) { 'standardHotfixHasToBeInstalled' } else { 'hotfix' }
+    $pattern = '(?:\A|(?<=\n)|(?<=\r)(?!\n))[ \t]*my[ \t]+\$' + $name + '\b'
+    if (-not $Prerequisite) {
+        $pattern += '[ \t]*=[ \t]*(?<quote>["''])(?<value>(?:\\[^\r\n]|(?!\k<quote>)[^\\\r\n])*)\k<quote>[ \t]*;'
+    }
     $candidates = @([regex]::Matches($Text, $pattern))
     $active = New-Object System.Collections.ArrayList
     if ($candidates.Count) {
@@ -446,7 +451,16 @@ function Get-InstallerHotfixAssignment([string]$Text) {
             if ($end -eq $Text.Length) { break }
         }
     }
-    if ($active.Count -ne 1) { throw ('Expected exactly one active literal my $hotfix assignment; found ' + $active.Count + '.') }
+    if ($active.Count -ne 1) { throw ('Expected exactly one active literal my $' + $name + ' assignment; found ' + $active.Count + '.') }
+    if ($Prerequisite) {
+        # Count declarations before validating the literal so an invalid second
+        # declaration cannot silently select the first one.
+        $standardId = [regex]::new(('\G\s*=\s*(?<quote>["''])(?<value>V[0-9]+-(?:[0-9][A-Z0-9]*-)+HF-' +
+            $script:HotfixBuildPattern + ')\k<quote>\s*;[ \t]*(?:#[^\r\n]*)?(?=\r|\n|\z)'), 'IgnoreCase,CultureInvariant')
+        $literal = $standardId.Match($Text, $active[0].Index + $active[0].Length)
+        if (-not $literal.Success) { throw 'Invalid my $standardHotfixHasToBeInstalled assignment. Expected a quoted standard hotfix ID.' }
+        return $literal
+    }
     return $active[0]
 }
 
@@ -628,7 +642,98 @@ function Update-HotfixInstallerAttempt($Audit) {
     }
 }
 
-function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
+function Get-BannerColumn([string]$Text) {
+    if (-not $Text.Contains([char]9)) { return $Text.Length }
+    $column = 0
+    foreach ($c in $Text.ToCharArray()) {
+        if ($c -eq "`t") { $column += 8 - ($column % 8) } else { $column++ }
+    }
+    return $column
+}
+
+function Get-BannerPrerequisite($Audit) {
+    $path = Join-Path $Audit.Root 'v12hotfixinstall\v12hotfixinstall.pl'
+    try {
+        Assert-NoPathLinks $path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Installer file is missing.' }
+        $source = ConvertFrom-ScriptBytes (Read-ScriptBytes $path) 'Auto' $path $null
+        $assignment = Get-InstallerHotfixAssignment $source.Text -Prerequisite
+        return $assignment.Groups['value'].Value.ToUpperInvariant()
+    } catch {
+        $Audit.PrerequisiteNote = 'Release banner prerequisite unchanged (v12hotfixinstall\v12hotfixinstall.pl): ' + $_.Exception.Message
+    }
+}
+
+function Format-BannerRow([string]$Left, [string]$Message, [string]$Right, [int]$Column) {
+    $gap = $Column - (Get-BannerColumn $Left) - $Message.Length
+    $margin = [Math]::Min(2, [Math]::Max(0, $gap - 1))
+    return $Left + (' ' * [Math]::Max(1, $gap - $margin)) + $Message + (' ' * $margin) + $Right
+}
+
+function Add-BannerEdits($Audit, [string]$Text, $Sites, [string]$Label, $Edits, $Changes) {
+    if (-not $Sites.Banners.Count) { return }
+    $required = Get-BannerPrerequisite $Audit
+    foreach ($banner in $Sites.Banners) {
+        $line = $banner.Match
+        $frame = $line.Groups['frame'].Value
+        $left = $frame + $line.Groups['release'].Value
+        $edge = $line.Groups['edge'].Value
+        $right = $line.Groups['right'].Value
+        $column = Get-BannerColumn $line.Value.Substring(0, $line.Groups['right'].Index)
+        if ($edge) {
+            $newLine = Format-BannerRow $left $Label $right $column
+            # If even a single separating space exhausts the padding, use
+            # the resulting border position for both rows on this first pass.
+            $column = Get-BannerColumn $newLine.Substring(0, $newLine.Length - $right.Length)
+        } else {
+            $newLine = $left + $line.Groups['gap'].Value + $Label + $line.Groups['pad'].Value
+        }
+        if ($newLine -cne $line.Value) {
+            $Edits.Add(@{ Index = $banner.Index; Length = $line.Length; Value = $newLine })
+            $Changes.Add("Release banner: $Label")
+        }
+
+        # Look through adjacent rows of the same box before using an empty
+        # row or inserting one. Leave any intervening banner content in place.
+        $end = $banner.Index + $line.Length
+        $row = $null
+        $next = [regex]::new('\G(?:\r\n?|\n)(?<line>(?<frame>[ \t]*PRO(?:M(?:P(?:T)?)?)?[ \t]+(?:--[ \t]*)?' +
+            [regex]::Escape($edge) + ')(?<body>[^\r\n]*?)(?<right>' + [regex]::Escape($edge) + '[ \t]*))(?=\r|\n|\z)', 'IgnoreCase,CultureInvariant')
+        for ($m = $next.Match($Text, $end); $m.Success; $m = $m.NextMatch()) {
+            $body = $m.Groups['body'].Value.Trim()
+            if ($body -match '^Based[ \t]+on[ \t]*/[ \t]*Requires\b') {
+                $row = $m
+                $Sites.Protected.Add(@{ Start = $m.Index; End = $m.Index + $m.Length })
+                break
+            }
+            if (-not $edge -or $body -match '^(?:[=*#|-]+|CMiC[ \t]+Software[ \t]+Release\b)') { break }
+            if ($m.Index -eq $end -and -not $body) { $row = $m }
+        }
+        if (-not $required) { continue }
+        $message = "Based on/Requires $required"
+        if ($row) {
+            $frame = $row.Groups['frame'].Value
+            $right = $row.Groups['right'].Value
+        }
+        if ($edge) {
+            $messageRow = Format-BannerRow $frame $message $right $column
+        } else { $messageRow = $frame + $message + $right }
+        if ($row) {
+            $old = $row.Groups['line']
+            if ($old.Value -ceq $messageRow) { continue }
+            $Edits.Add(@{ Index = $old.Index; Length = $old.Length; Value = $messageRow })
+        } else {
+            # Insert before the existing terminator, including at unterminated EOF.
+            $nl = ([regex]'\G(?:\r\n?|\n)').Match($Text, $end).Value
+            if (-not $nl) { $nl = [regex]::Match($Text, '\r\n?|\n').Value }
+            if (-not $nl) { $nl = [Environment]::NewLine }
+            $Edits.Add(@{ Index = $end; Length = 0; Value = $nl + $messageRow })
+        }
+        $Changes.Add("Release banner: $message")
+    }
+}
+
+function Get-MasterEditSites([string]$Text, [string]$Prefix) {
     # Keep character offsets while hiding comments, literals and SQL*Plus commands.
     # A marker for each ordinary string lets the SET parser retrieve its exact span.
     $sql = [Text.StringBuilder]::new($Text.Length)
@@ -636,9 +741,14 @@ function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
     $strings = @{}
     $banners = [Collections.Generic.List[object]]::new()
     $spools = [Collections.Generic.List[object]]::new()
+    $protected = [Collections.Generic.List[object]]::new()
+    $bannerLine = [regex]::new(('\A(?<frame>[ \t]*PRO(?:M(?:P(?:T)?)?)?(?>[ \t]+)(?:--(?>[ \t]*))?(?<edge>==|\*|\||#|))' +
+        '(?<release>[ \t]*CMiC[ \t]+Software[ \t]+Release[ \t]+V[0-9]+(?:-[0-9A-Z]+)+(?=[ \t]))?' +
+        '(?<gap>[ \t]*)(?:(?<code>[A-Z0-9-]+)[ \t]+(?:\k<code>[ \t]+)*)?UIG[ \t]+HOT[ \t]+FIX[ \t]+' +
+        $script:HotfixBuildPattern + '(?<pad>(?>[ \t]*))(?<right>\k<edge>[ \t]*)\z'), 'IgnoreCase,CultureInvariant')
     $spoolOperand = [regex]'(?i)\A[ \t]*SPO(?:O(?:L)?)?[ \t]+(?:"(?<path>(?:[^"]|"")*)"|''(?<path>(?:[^'']|'''')*)''|(?<path>[^ \t"''][^ \t]*?))(?=;?(?:[ \t]|\z))'
     $spoolLog = [regex]::new(('(?:\A(?:[A-Z]:)?|[\\/])' + [regex]::Escape($Prefix) +
-        '(?<build>[0-9]+(?-i:[A-Za-z]?))\.txt\z'), 'IgnoreCase,CultureInvariant')
+        '(?<build>' + $script:HotfixBuildPattern + ')\.txt\z'), 'IgnoreCase,CultureInvariant')
     $commands = $script:FreeTextCommands + '|STA(?:R(?:T)?)?|CONN(?:ECT)?|EXEC(?:UTE)?(?![ \t]+IMMEDIATE\b)|HOST|WHENEVER|SHOW|SET[ \t]+(?:SQLPROMPT|PAUSE)'
     $commandLine = '(?:(?<![^\r\n])|(?<=\*/))[ \t]*(?:(?:' + $commands + ')(?=[ \t]|\r|\n|\z)|@@?|!)[^\r\n]*'
     $lex = [regex]('(?i)' + $commandLine + '|--[^\r\n]*|/\*|(?<![\w$#])n?q''(?<delimiter>[^\s''])|[''"]')
@@ -674,13 +784,10 @@ function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
                 if ($name -cin @('DA', 'SYSOPT', 'SYS_CUSTOM_HOTFIX_CODE')) { $marker = $name }
             }
         } elseif ($m.Value -match '^[ \t]*PRO(?:M(?:P(?:T)?)?)?\b') {
-            $banner = [regex]::Match($m.Value, '(?i)^[ \t]*PRO(?:M(?:P(?:T)?)?)?[ \t]+(?:(?:[*#|:=+<>/-]|CMiC\b|Release\b|V[0-9]).*?)?\bUIG[ \t]+HOT[ \t]+FIX[ \t]+(?<build>01)(?![\w-])(?<pad> *)')
-            if ($banner.Success -and $Build -cne '01') {
-                $digits = $banner.Groups['build']
-                $padding = $banner.Groups['pad'].Length
-                # Preserve the next printing column when the padding can absorb the change.
-                $spaces = if ($padding) { ' ' * [Math]::Max(1, $padding + 2 - $Build.Length) } else { '' }
-                $banners.Add(@{ Index = $start + $digits.Index; Length = 2 + $padding; Value = $Build + $spaces })
+            $banner = $bannerLine.Match($m.Value)
+            if ($banner.Success) {
+                $protected.Add(@{ Start = $start; End = $end })
+                $banners.Add(@{ Index = $start; Match = $banner })
             }
         } else {
             $path = $spoolOperand.Match($m.Value).Groups['path']
@@ -688,8 +795,8 @@ function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
                 $oldBuild = $spoolLog.Match($path.Value).Groups['build']
                 if ($oldBuild.Success) {
                     $pathStart = $start + $path.Index
-                    $spools.Add(@{ Start = $pathStart; End = $pathStart + $path.Length
-                        BuildIndex = $pathStart + $oldBuild.Index; OldBuild = $oldBuild.Value })
+                    $protected.Add(@{ Start = $pathStart; End = $pathStart + $path.Length })
+                    $spools.Add(@{ BuildIndex = $pathStart + $oldBuild.Index; OldBuild = $oldBuild.Value })
                 }
             }
         }
@@ -729,27 +836,27 @@ function Get-MasterEditSites([string]$Text, [string]$Prefix, [string]$Build) {
         }
     }
     if (-not $assignment) { throw 'Missing active SYS_CUSTOM_HOTFIX_CODE literal assignment in UPDATE da.sysopt SET.' }
-    return @{ Assignment = $assignment; Banners = $banners; Spools = $spools }
+    return @{ Assignment = $assignment; Banners = $banners; Spools = $spools; Protected = $protected }
 }
 
 function Update-MasterHotfixId($Audit) {
     $target = Get-HotfixName $Audit.Root
     $count = 0
-    $bannerChanged = $false
+    $bannerChanges = [Collections.Generic.List[string]]::new()
     $assignmentChanged = $false
     try {
-        $identity = [regex]::Match($target, '\A(?<prefix>(?i)V[0-9]+-(?:[0-9][a-z0-9]*-)+HF-(?:[a-z0-9]+-)+)(?<build>[0-9]+[A-Za-z]?)\z')
+        $identity = [regex]::Match($target, ('\A(?<prefix>V[0-9]+-(?:[0-9][a-z0-9]*-)+HF-(?<customer>[a-z0-9]+(?:-[a-z0-9]+)*)-)' +
+            '(?<build>' + $script:HotfixBuildPattern + ')\z'), 'IgnoreCase,CultureInvariant')
         if (-not $identity.Success) { throw 'Cannot identify the final hotfix build in the folder name.' }
         if (-not (Test-SamePath ([IO.Path]::GetFileNameWithoutExtension($Audit.Master)) $target)) {
             throw 'Selected master filename does not match the hotfix folder name.'
         }
         $build = $identity.Groups['build'].Value
         $prefix = $identity.Groups['prefix'].Value
-        $compiler = $prefix + '01'
+        $customer = $identity.Groups['customer'].Value
         $bytes = Read-ScriptBytes $Audit.Master
         $source = ConvertFrom-ScriptBytes $bytes $ScriptEncoding $Audit.Master $null
-        $sites = Get-MasterEditSites $source.Text $prefix $build
-        $bannerChanged = $sites.Banners.Count -gt 0
+        $sites = Get-MasterEditSites $source.Text $prefix
         $assignment = $sites.Assignment
         $assignmentChanged = $source.Text.Substring($assignment.Index, $assignment.Length) -cne $target
         $edits = [Collections.Generic.List[object]]::new()
@@ -757,23 +864,24 @@ function Update-MasterHotfixId($Audit) {
             $assignment.Value = $target
             $edits.Add($assignment)
         }
-        foreach ($banner in $sites.Banners) { $edits.Add($banner) }
+        Add-BannerEdits $Audit $source.Text $sites "$customer UIG HOT FIX $build" $edits $bannerChanges
         foreach ($spool in $sites.Spools) {
             if ($spool.OldBuild -ceq $build) { continue }
             $edits.Add(@{ Index = $spool.BuildIndex; Length = $spool.OldBuild.Length; Value = $build })
             $count++
         }
-        $ids = [regex]::new(('(?<![\w$#-])' + [regex]::Escape($compiler) + '(?![\w$#-])'), 'IgnoreCase,CultureInvariant')
-        $spoolIndex = 0
+        $ids = [regex]::new(('(?<![\w$#-])' + [regex]::Escape($prefix) + $script:HotfixBuildPattern + '(?![\w$#-])'), 'IgnoreCase,CultureInvariant')
+        # SPOOL paths and release banner rows have their own rules. Walk these
+        # spans once in source order, including paths whose builds already match.
+        $protected = @($sites.Protected | Sort-Object { $_.Start })
+        $index = 0
         foreach ($id in $ids.Matches($source.Text)) {
             if ($id.Value -ceq $target) { continue }
-            # Eligible SPOOL paths have their own build-only edit, even when the
-            # directory or leaf also contains the compiler ID. Both scans are in source order.
-            while ($spoolIndex -lt $sites.Spools.Count -and $id.Index -ge $sites.Spools[$spoolIndex].End) { $spoolIndex++ }
-            if ($spoolIndex -lt $sites.Spools.Count -and $id.Index -ge $sites.Spools[$spoolIndex].Start) { continue }
+            while ($index -lt $protected.Count -and $id.Index -ge $protected[$index].End) { $index++ }
+            if ($index -lt $protected.Count -and $id.Index -ge $protected[$index].Start) { continue }
             $count++
-            # The assignment edit replaces its entire previous value, including any compiler ID.
-            if ($assignmentChanged -and $id.Index -ge $assignment.Index -and $id.Index -lt ($assignment.Index + $assignment.Length)) { continue }
+            # Count a stale ID within the assignment once, but apply only the whole-value edit.
+            if ($id.Index -ge $assignment.Index -and $id.Index -lt ($assignment.Index + $assignment.Length)) { continue }
             $edits.Add(@{ Index = $id.Index; Length = $id.Length; Value = $target })
         }
         if ($edits.Count) {
@@ -797,7 +905,7 @@ function Update-MasterHotfixId($Audit) {
         $unit = if ($count -eq 1) { 'reference' } else { 'references' }
         $Audit.MasterChanges.Add("Master SQL: updated $count hotfix ID $unit")
     }
-    if ($bannerChanged) { $Audit.MasterChanges.Add("UIG HOT FIX: 01 $([char]0x2192) $build") }
+    $Audit.MasterChanges.AddRange($bannerChanges)
     if ($assignmentChanged) { $Audit.MasterChanges.Add("SYS_CUSTOM_HOTFIX_CODE: set to $target") }
 }
 
@@ -1466,7 +1574,7 @@ function New-Audit([string]$Root, [string]$Master, [string]$Working, [bool]$Nest
         InputError = ''; NormalizedRoot = $true
         ShowProgress = $false; ProgressWatch = [Diagnostics.Stopwatch]::StartNew()
         EncodingFallbacks = [ordered]@{}
-        MasterCorrectionNote = ''; MasterCorrectionFailed = $false; AnalysisExitCode = 2
+        MasterCorrectionNote = ''; PrerequisiteNote = ''; MasterCorrectionFailed = $false; AnalysisExitCode = 2
         MasterWriteUnverified = $false; JiraFinding = ''; Interactive = $false
         MasterChanges = [Collections.Generic.List[string]]::new()
         InstallerStatus = 'NotChecked'; InstallerNote = ''; InstallerCanRetry = $true
@@ -1730,6 +1838,7 @@ function Get-Summary($Audit, [switch]$Detailed, [string]$ReportPath, [hashtable]
         }
     }
     $notes = [Collections.Generic.List[string]]::new()
+    if ($Audit.PrerequisiteNote) { $notes.Add($Audit.PrerequisiteNote) }
     foreach ($choice in $Audit.EncodingFallbacks.GetEnumerator()) {
         $notes.Add('Encoding fallback: ' + (Get-RelativePath $choice.Key $Audit.Root) + ' read as ' + $choice.Value + ' after invalid UTF-8.')
     }

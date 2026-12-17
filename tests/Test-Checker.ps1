@@ -161,6 +161,7 @@ try {
     & { . (Join-Path $testRoot 'Test-CoverageExemptNames.ps1') }
     & { . (Join-Path $testRoot 'Test-ReportLayout.ps1') }
     & { . (Join-Path $testRoot 'Test-MasterCorrection.ps1') }
+    & { . (Join-Path $testRoot 'Test-ReleaseBanner.ps1') }
     & { . (Join-Path $testRoot 'Test-ProhibitedCalls.ps1') }
     & { . (Join-Path $testRoot 'Test-VersionScriptCoverage.ps1') }
     & { . (Join-Path $testRoot 'Test-CoverageDirections.ps1') }
